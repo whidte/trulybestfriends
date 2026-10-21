@@ -1572,6 +1572,20 @@ public class TrulyScreen extends Screen {
 		return super.mouseScrolled(mouseX, mouseY, horizontalDelta, verticalDelta);
 	}
 
+	/**
+	 * 光标事件入口：驱动队伍选择面板的「鼠标离开就收起」。
+	 *
+	 * <p>{@code Screen} 不会把 mouseMoved 转发给子控件（它继承的是
+	 * {@code GuiEventListener} 的空实现），而收起判定又必须用光标事件自己的
+	 * 坐标——原因见 {@link TeamSelectorButton#onMouseMoved}——所以在这里转发
+	 * 一次，不要挪到渲染回调里做。</p>
+	 */
+	@Override
+	public void mouseMoved(double mouseX, double mouseY) {
+		if (teamSelectorButton != null) teamSelectorButton.onMouseMoved(mouseX, mouseY);
+		super.mouseMoved(mouseX, mouseY);
+	}
+
 	@Override
 	public boolean mouseClicked(double mx, double my, int button) {
 		if (teamSelectorButton != null && teamSelectorButton.isExpanded()) {

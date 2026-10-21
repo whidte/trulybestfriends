@@ -15,6 +15,10 @@ import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 class TeamSelectorButton extends AbstractWidget {
 
     private static final int ICON_SIZE = 16;
+    /** 「鼠标离开面板就收起」判定的外扩余量（GUI 像素）。
+     *  面板只有 58x63，3x3 网格几乎贴边（右 2px、下 1px），留一点余量可以吸收
+     *  鼠标抖动与轻微过冲，同时仍然完全是「离开就收起」。 */
+    private static final int COLLAPSE_MARGIN = 6;
     private static final int[] CELL_TEAMS = {
             1, 0, 4,
             2, -1, 5,
@@ -54,13 +58,13 @@ class TeamSelectorButton extends AbstractWidget {
 
     @Override
     protected void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        // 注意：这里绝对不要因为鼠标离开面板就收起面板。
-        // renderWidget 收到的是「上一帧的鼠标位置」，而点击坐标来自
-        // 鼠标事件本身；玩家从左下角的按钮快速移到旗帜格（或移动后
-        // 立刻点击）时，渲染帧会先拿着旧坐标把面板收掉，
-        // 随后到达的点击就被 mouseClicked 的 !expanded 分支吞掉，
-        // 表现就是「点旗帜没反应 / 闪一下回到原队」。
-        // 展开状态的收起完全交给 mouseClicked 与 ESC 处理。
+        // 渲染这一层只做表现：悬停高亮与 tooltip 跟着渲染坐标走。
+        // 「鼠标离开面板就收起」的判定不放在这里，而是交给光标事件，见
+        // onMouseMoved：渲染用的鼠标坐标可能比紧随其后的点击坐标旧一帧
+        // （GameRenderer 读的是 MouseHandler.xpos()，而 Minecraft.runTick 里的
+        // window.updateDisplay() 在这一帧渲染之后才轮询事件）。在这里收面板会
+        // 抢在点击之前把面板关掉，那次点击随即落进 mouseClicked 的 !expanded
+        // 分支（该分支要求点中按钮本身），表现就是「点旗帜没反应」。
         hoveredTeam = teamAt(mouseX, mouseY);
         if (expanded) {
             int panelX = panelX();
@@ -129,8 +133,13 @@ class TeamSelectorButton extends AbstractWidget {
     }
 
     private boolean isInsidePanel(double mouseX, double mouseY) {
-        return mouseX >= panelX() && mouseX < panelX() + TEAM_SELECTOR_PANEL_WIDTH
-                && mouseY >= panelY() && mouseY < panelY() + TEAM_SELECTOR_PANEL_HEIGHT;
+        return isInsidePanel(mouseX, mouseY, 0);
+    }
+
+    /** 面板矩形内的判定，{@code margin} 为正时向外扩大该像素数。 */
+    private boolean isInsidePanel(double mouseX, double mouseY, int margin) {
+        return mouseX >= panelX() - margin && mouseX < panelX() + TEAM_SELECTOR_PANEL_WIDTH + margin
+                && mouseY >= panelY() - margin && mouseY < panelY() + TEAM_SELECTOR_PANEL_HEIGHT + margin;
     }
 
     private boolean isInsideButton(double mouseX, double mouseY) {
@@ -164,6 +173,27 @@ class TeamSelectorButton extends AbstractWidget {
         if (!isInsidePanel(mouseX, mouseY)) return false;
         onClick(mouseX, mouseY);
         return true;
+    }
+
+    /**
+     * 由 {@link TrulyScreen#mouseMoved} 转发：光标移到面板外就收起面板。
+     *
+     * <p>必须由光标事件驱动，不能放进 {@link #renderWidget}：渲染用的鼠标坐标
+     * 取自上一轮事件轮询，可能比紧接着到达的点击坐标旧一帧，于是渲染帧会抢在
+     * 点击之前把面板收掉，那次点击随即被 {@link #mouseClicked} 的 !expanded
+     * 分支吞掉（该分支只认按钮本身），表现就是「点旗帜没反应」。</p>
+     *
+     * <p>光标事件与点击事件同源同序，所以「点击落在面板内」必然意味着最近一次
+     * 光标事件也在面板内，两边不会互相打架；判定还外扩了
+     * {@link #COLLAPSE_MARGIN} 像素，用来吸收抖动与轻微过冲。</p>
+     *
+     * <p>拖拽期间 {@code MouseHandler} 走的是 mouseDragged，因此把宠物拖进编队
+     * 槽位的过程中不会因为光标离开面板而收起面板。</p>
+     */
+    void onMouseMoved(double mouseX, double mouseY) {
+        if (!expanded) return;
+        if (isInsidePanel(mouseX, mouseY, COLLAPSE_MARGIN)) return;
+        collapse();
     }
 
     boolean isExpanded() {
