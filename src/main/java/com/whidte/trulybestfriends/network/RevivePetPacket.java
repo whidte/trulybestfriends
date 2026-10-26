@@ -54,79 +54,99 @@ public class RevivePetPacket implements CustomPacketPayload {
         context.enqueueWork(() -> {
             ServerPlayer player = (ServerPlayer) context.player();
             if (player == null) return;
-            ServerLevel level = player.serverLevel();
-            trulybestfriends.flushPendingPetSaves(player.getUUID());
-
-            Path ownerDir = PetIOUtil.getOwnerDir(player);
-            File nbtFile = ownerDir.resolve(packet.petUuid + ".nbt").toFile();
-            if (!nbtFile.exists()) return;
-
-            try {
-                CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
-
-                // 仅在确实死亡时才复活
-                if (!PetDeathState.isDeadSnapshot(nbt)) return;
-
-                // 白名单中的实体类型无法通过本模组复活
-                if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
-                    player.sendSystemMessage(net.minecraft.network.chat.Component
-                            .translatable("trulybestfriends.revive.not_revivable")
-                            .withStyle(net.minecraft.ChatFormatting.RED));
-                    return;
-                }
-
-                long now = System.currentTimeMillis();
-                long reviveCooldownMs = Config.reviveCooldownSeconds * 1000L;
-                // 复活冷却由服务器内存 Map (petDeathTimes) 计算，不读磁盘 NBT。
-                // 服务器重启后记录清空 → 无冷却（符合"不保存到磁盘"的设计）。
-                Long deathTime = trulybestfriends.getPetDeathTime(packet.petUuid);
-                if (reviveCooldownMs > 0 && deathTime != null
-                        && now - deathTime < reviveCooldownMs) {
-                    return;
-                }
-
-                // 先校验；仅在复活确实成功后才消耗。
-                if (!player.isCreative() && !hasItems(player)) return;
-                CompoundTag deadSnapshot = nbt.copy();
-
-                // 首先把保存的位置更新为玩家附近的安全点，
-                // 这样召唤时宠物会出现在玩家的位置。
-                nbt.putString("Dimension", level.dimension().location().toString());
-                writeSafePosNearPlayer(nbt, player, level);
-
-                // 以 1 点生命值复活，并清除死亡标记
-                nbt.putFloat("Health", 1.0f);
-                nbt.remove("Recalled");
-                PetDeathState.clear(nbt);
-                nbt.remove("DeathTime");
-                nbt.remove("HurtTime");
-                nbt.putBoolean("NoAI", false);
-
-                // 应用不死图腾的状态效果
-                applyTotemEffects(nbt);
-
-                // 持久化复活后的 NBT，然后把宠物直接召唤进世界
-                PetIOUtil.writePetState(nbtFile, nbt, level, packet.petUuid);
-                UUID ownerHint = PetIOUtil.ownerFromPetFile(nbtFile);
-                if (!TeleportPetToPlayerPacket.summonFromDisk(nbt, packet.petUuid, player, level,
-                        ownerHint != null ? ownerHint : player.getUUID())) {
-                    try {
-                        PetIOUtil.writePetState(nbtFile, deadSnapshot, level, packet.petUuid);
-                    } catch (IOException rollbackError) {
-                        trulybestfriends.LOGGER.error("Failed to roll back revive for {}: {}",
-                                packet.petUuid, rollbackError.getMessage(), rollbackError);
-                    }
-                    return;
-                }
-                discardLoadedCopiesOutside(player.server, packet.petUuid, level);
-                if (!player.isCreative()) consumeItems(player);
-                trulybestfriends.clearPetDeathTime(packet.petUuid);
-                completeRevive(level, packet.petUuid);
-            } catch (IOException e) {
-                trulybestfriends.LOGGER.error("Failed to revive pet: {}", e.getMessage());
-            }
+            revivePet(player, packet.petUuid, false);
         });
+    }
 
+    /**
+     * 复活一只已存储死亡的宠物。
+     *
+     * @param free {@code true} 时跳过复活物品、复活冷却与第三方复活锁（供宠物骨这类外部机制调用）
+     * @return 是否真的复活成功
+     */
+    public static boolean revivePet(ServerPlayer player, UUID petUuid, boolean free) {
+        ServerLevel level = player.serverLevel();
+        trulybestfriends.flushPendingPetSaves(player.getUUID());
+
+        Path ownerDir = PetIOUtil.getOwnerDir(player);
+        File nbtFile = ownerDir.resolve(petUuid + ".nbt").toFile();
+        if (!nbtFile.exists()) return false;
+
+        try {
+            CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
+
+            // 仅在确实死亡时才复活
+            if (!PetDeathState.isDeadSnapshot(nbt)) return false;
+
+            // 白名单中的实体类型无法通过本模组复活
+            if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component
+                        .translatable("trulybestfriends.revive.not_revivable")
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+                return false;
+            }
+
+            // 死亡已交给宠物骨这类第三方机制时，常规复活入口必须拒绝
+            if (!free && PetDeathState.isReviveLocked(nbt)) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component
+                        .translatable("trulybestfriends.revive.locked")
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+                return false;
+            }
+
+            long now = System.currentTimeMillis();
+            long reviveCooldownMs = Config.reviveCooldownSeconds * 1000L;
+            // 复活冷却由服务器内存 Map (petDeathTimes) 计算，不读磁盘 NBT。
+            // 服务器重启后记录清空 → 无冷却（符合"不保存到磁盘"的设计）。
+            Long deathTime = trulybestfriends.getPetDeathTime(petUuid);
+            if (!free && reviveCooldownMs > 0 && deathTime != null
+                    && now - deathTime < reviveCooldownMs) {
+                return false;
+            }
+
+            // 先校验；仅在复活确实成功后才消耗。
+            if (!free && !player.isCreative() && !hasItems(player)) return false;
+            CompoundTag deadSnapshot = nbt.copy();
+
+            // 首先把保存的位置更新为玩家附近的安全点，
+            // 这样召唤时宠物会出现在玩家的位置。
+            nbt.putString("Dimension", level.dimension().location().toString());
+            writeSafePosNearPlayer(nbt, player, level);
+
+            // 以 1 点生命值复活，并清除死亡标记
+            nbt.putFloat("Health", 1.0f);
+            nbt.remove("Recalled");
+            PetDeathState.clear(nbt);
+            PetDeathState.setReviveLocked(nbt, false);
+            nbt.remove("DeathTime");
+            nbt.remove("HurtTime");
+            nbt.putBoolean("NoAI", false);
+
+            // 应用不死图腾的状态效果
+            applyTotemEffects(nbt);
+
+            // 持久化复活后的 NBT，然后把宠物直接召唤进世界
+            PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
+            UUID ownerHint = PetIOUtil.ownerFromPetFile(nbtFile);
+            if (!TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level,
+                    ownerHint != null ? ownerHint : player.getUUID())) {
+                try {
+                    PetIOUtil.writePetState(nbtFile, deadSnapshot, level, petUuid);
+                } catch (IOException rollbackError) {
+                    trulybestfriends.LOGGER.error("Failed to roll back revive for {}: {}",
+                            petUuid, rollbackError.getMessage(), rollbackError);
+                }
+                return false;
+            }
+            discardLoadedCopiesOutside(player.server, petUuid, level);
+            if (!free && !player.isCreative()) consumeItems(player);
+            trulybestfriends.clearPetDeathTime(petUuid);
+            completeRevive(level, petUuid);
+            return true;
+        } catch (IOException e) {
+            trulybestfriends.LOGGER.error("Failed to revive pet: {}", e.getMessage());
+            return false;
+        }
     }
 
     /**

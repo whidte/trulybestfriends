@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends;
 
 import com.mojang.logging.LogUtils;
+import com.whidte.trulybestfriends.api.PetStoredDeathEvent;
 import com.whidte.trulybestfriends.client.ClientPacketHandlers;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.DeletePetDataPacket;
@@ -590,10 +591,24 @@ public class trulybestfriends {
         removePendingRemovals(owner, entity.getUUID());
         updatePetRecalledState(level, entity.getUUID(), false);
         sendStoredDeathMessage(entity, owner, level, directDeathSource);
+        postStoredDeathEvent(entity, owner, level, directDeathSource);
         entity.ejectPassengers();
         entity.stopRiding();
         entity.discard();
         return true;
+    }
+
+    private static void postStoredDeathEvent(LivingEntity entity, UUID ownerUUID, ServerLevel level,
+                                             DamageSource directDeathSource) {
+        try {
+            ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerUUID);
+            NeoForge.EVENT_BUS.post(new PetStoredDeathEvent(entity.getUUID(), entity, ownerUUID, owner,
+                    level, entity.position(), directDeathSource));
+        } catch (RuntimeException exception) {
+            // 监听者出错不应该破坏死亡存储流程
+            LOGGER.error("Stored-death listener failed for {}: {}",
+                    entity.getUUID(), exception.getMessage(), exception);
+        }
     }
 
     private static void sendStoredDeathMessage(LivingEntity entity, UUID ownerUUID, ServerLevel level,

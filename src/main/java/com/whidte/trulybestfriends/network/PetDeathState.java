@@ -6,6 +6,8 @@ import net.minecraft.nbt.CompoundTag;
 public final class PetDeathState {
     public static final String STATE_TAG = "TBF_State";
     public static final String DEAD_STORED = "dead_stored";
+    /** 该宠物的死亡已交给第三方复活机制处理，常规复活入口必须拒绝。 */
+    public static final String REVIVE_LOCK_TAG = "TBF_ReviveLocked";
 
     private PetDeathState() {}
 
@@ -17,6 +19,19 @@ public final class PetDeathState {
 
     public static void clear(CompoundTag nbt) {
         nbt.remove(STATE_TAG);
+    }
+
+    /** 标记 / 解除第三方的复活接管，锁存在宠物快照里，跨重启有效。 */
+    public static void setReviveLocked(CompoundTag nbt, boolean locked) {
+        if (locked) {
+            nbt.putBoolean(REVIVE_LOCK_TAG, true);
+        } else {
+            nbt.remove(REVIVE_LOCK_TAG);
+        }
+    }
+
+    public static boolean isReviveLocked(CompoundTag nbt) {
+        return nbt.getBoolean(REVIVE_LOCK_TAG);
     }
 
     public static boolean isStoredDead(CompoundTag nbt) {
