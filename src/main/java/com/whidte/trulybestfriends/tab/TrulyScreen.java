@@ -11,6 +11,9 @@ import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
+import com.whidte.trulybestfriends.compat.XaeroWaypointCompat;
+import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.PetIOUtil;
 import com.whidte.trulybestfriends.network.RequestTeamDataPacket;
@@ -74,8 +77,9 @@ public class TrulyScreen extends Screen {
 	DeleteButton deleteButton;
 	ActionButton actionButton;
 	SummonToPlayerButton summonToPlayerButton;
-	SquadButton squadButton;
-	DetailsButton detailsButton;
+	/** 面板右侧竖排的两个页面标签（1.20.1 的 L2Tabs 做不了侧标签，由本模组自绘）。 */
+	SideTabButton petsSideTab;
+	SideTabButton squadSideTab;
 	SquadSummonButton squadSummonButton;
 	TeamSelectorButton teamSelectorButton;
 	boolean squadMode = false;
@@ -102,6 +106,8 @@ public class TrulyScreen extends Screen {
 	String tpDimKey;
 	int tpX, tpY, tpZ;
 	boolean coordsHovered;
+	/** 生存模式下鼠标悬停在坐标上（装了 Xaero's Minimap 时改为创建临时路径点）。 */
+	boolean waypointHovered;
 	int areaRecallRange = Config.areaRecallDefaultRange;
 	Component warningText;
 	long warningUntil;
@@ -131,17 +137,31 @@ public class TrulyScreen extends Screen {
 
 	// --- 构造函数 ---
 	public TrulyScreen(Component title) {
-		this(title, null);
+		this(title, null, false);
 	}
 
 	/**
 	 * @param initialSelection 打开后要选中的宠物；为 null 时沿用列表首项。
 	 */
 	public TrulyScreen(Component title, UUID initialSelection) {
+		this(title, initialSelection, false);
+	}
+
+	/**
+	 * @param squadMode 是否为「队伍」页。两个页面是各自独立的界面实例，
+	 *                  通过面板右侧竖排的两个标签互相切换。
+	 */
+	public TrulyScreen(Component title, UUID initialSelection, boolean squadMode) {
 		super(title);
 		this.imageWidth = 176;
 		this.imageHeight = 166;
 		this.initialSelection = initialSelection;
+		this.squadMode = squadMode;
+	}
+
+	/** 当前是否为「队伍」页；右侧标签据此决定哪个处于选中态。 */
+	boolean isSquadMode() {
+		return squadMode;
 	}
 
 	net.minecraft.client.gui.Font font() {
@@ -314,7 +334,8 @@ public class TrulyScreen extends Screen {
 				Class.forName("com.whidte.trulybestfriends.tab.L2TabsIntegration")
 					.getMethod("createTabManager", TrulyScreen.class)
 					.invoke(null, this);
-			} catch (Exception e) {
+			} catch (Exception | LinkageError e) {
+				// 装了但版本对不上时（类缺失 / 方法签名变化）也要降级，不能让界面打不开。
 				trulybestfriends.LOGGER.warn("L2Tabs tab bar init failed: {}", e.toString());
 			}
 		}
@@ -401,10 +422,11 @@ public class TrulyScreen extends Screen {
 				new ActionButton(this.leftPos + ACTION_X, this.topPos + ACTION_Y, this));
 		summonToPlayerButton = this.addRenderableWidget(new SummonToPlayerButton(
 				this.leftPos + SUMMON_TO_PLAYER_X, this.topPos + SUMMON_TO_PLAYER_Y, SUMMON_TO_PLAYER_W, this));
-		squadButton = this.addRenderableWidget(new SquadButton(
-				this.leftPos + SQUAD_X, this.topPos + SQUAD_Y, this));
-		detailsButton = this.addRenderableWidget(new DetailsButton(
-				this.leftPos + SQUAD_X, this.topPos + SQUAD_Y, this));
+		// 右侧竖排标签：贴在面板右边缘外、向右伸出，尺寸与位置对齐 1.21.1 的 TabType.RIGHT。
+		int sideTabX = this.leftPos + this.imageWidth - 4;
+		petsSideTab = this.addRenderableWidget(new SideTabButton(sideTabX, this.topPos, this, false, false));
+		squadSideTab = this.addRenderableWidget(new SideTabButton(
+				sideTabX, this.topPos + SideTabButton.TAB_STEP, this, true, true));
 		squadSummonButton = this.addRenderableWidget(new SquadSummonButton(
 				this.leftPos + SQUAD_SUMMON_X, this.topPos + SQUAD_SUMMON_Y, this));
 		teamSelectorButton = this.addRenderableWidget(new TeamSelectorButton(
@@ -724,22 +746,8 @@ public class TrulyScreen extends Screen {
 		if (deleteButton != null) deleteButton.visible = has;
 		if (actionButton != null) actionButton.visible = has;
 		if (summonToPlayerButton != null) summonToPlayerButton.visible = has;
-		if (squadButton != null) squadButton.visible = !squadMode;
-		if (detailsButton != null) detailsButton.visible = squadMode;
 		if (squadSummonButton != null) squadSummonButton.visible = squadMode;
 		if (teamSelectorButton != null) teamSelectorButton.visible = squadMode;
-	}
-
-	void enterSquadMode() {
-		squadMode = true;
-		isDraggingEntity = false;
-		updateButtonVisibility();
-	}
-
-	void exitSquadMode() {
-		squadMode = false;
-		if (teamSelectorButton != null) teamSelectorButton.collapse();
-		updateButtonVisibility();
 	}
 
 	int selectedTeamIndex() {
@@ -793,7 +801,11 @@ public class TrulyScreen extends Screen {
 	}
 
 	Map<Integer, UUID> selectedTeamSlots() {
-		return teamMembers.get(selectedTeamColor());
+		Map<Integer, UUID> slots = teamMembers.get(selectedTeamColor());
+		// 队伍数据是异步来的（打开界面时发 RequestTeamDataPacket，下一程才回包）。
+		// 队伍页现在可以被直接打开，第一帧时 teamMembers 还是空的 —— 这里必须兜底，
+		// 否则 SquadSummonButton 在渲染线程上直接 NPE。
+		return slots != null ? slots : Map.of();
 	}
 
 	private UUID squadMemberAtSlot(int slot) {
@@ -1078,6 +1090,9 @@ public class TrulyScreen extends Screen {
 	public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
 		// 先绘制面板，再在其上叠加自定义控件与覆盖层。
 		this.renderBackground(g);
+		// 未选中的侧标签画在面板之前：面板会盖住它贴近边缘的那一截，看起来像从背后伸出。
+		if (petsSideTab != null) petsSideTab.renderBehindPanel(g, mouseX, mouseY, partialTick);
+		if (squadSideTab != null) squadSideTab.renderBehindPanel(g, mouseX, mouseY, partialTick);
 		g.blit(TEXTURE, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight);
 		if (!squadMode) {
 			RenderSystem.enableBlend();
@@ -1120,6 +1135,12 @@ public class TrulyScreen extends Screen {
 				renderPetInfo(g);
 				renderPetLocation(g, mouseX, mouseY);
 			});
+		} else {
+			// 信息区没画出来（未选中 / 编队模式）时必须清掉交互态，
+			// 否则上一帧算出的悬停标志会让点击继续落到传送或建点上。
+			coordsHovered = false;
+			waypointHovered = false;
+			tpDimKey = null;
 		}
 		if (deleteButton != null && deleteButton.visible) {
 			renderAtDepth(g, PET_INFO_OVERLAY_Z + 1,
@@ -1137,14 +1158,14 @@ public class TrulyScreen extends Screen {
 			tabManager.onToolTipRender(g, mouseX, mouseY);
 		}
 
-		if (squadButton != null) {
-			squadButton.renderTooltip(g, mouseX, mouseY);
+		if (petsSideTab != null) {
+			petsSideTab.renderTooltip(g, mouseX, mouseY);
+		}
+		if (squadSideTab != null) {
+			squadSideTab.renderTooltip(g, mouseX, mouseY);
 		}
 		if (sortButton != null) {
 			sortButton.renderTooltip(g, mouseX, mouseY);
-		}
-		if (detailsButton != null) {
-			detailsButton.renderTooltip(g, mouseX, mouseY);
 		}
 		if (squadSummonButton != null) {
 			squadSummonButton.renderTooltip(g, mouseX, mouseY);
@@ -1263,6 +1284,7 @@ public class TrulyScreen extends Screen {
 	private void renderPetPreview(GuiGraphics g) {
 		tpDimKey = null;
 		coordsHovered = false;
+		waypointHovered = false;
 
 		UUID uuid = getSelectedUuid();
 		if (uuid == null) return;
@@ -1388,6 +1410,7 @@ public class TrulyScreen extends Screen {
 		// 死亡宠物：显示带物品图标的复活信息
 		if (nbt.contains("Health") && nbt.getFloat("Health") <= 0) {
 			coordsHovered = false;
+			waypointHovered = false;
 			tpDimKey = null;
 			// 白名单实体类型无法复活：显示警告而非物品图标
 			if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
@@ -1426,6 +1449,7 @@ public class TrulyScreen extends Screen {
 		UUID uuid = getSelectedUuid();
 		if (uuid != null && isPetOnShoulder(uuid)) {
 			coordsHovered = false;
+			waypointHovered = false;
 			tpDimKey = null;
 			int maxTextWidth = this.imageWidth - PET_INFO_OFFSET_X - 4;
 			drawClippedScrollingString(g,
@@ -1448,6 +1472,7 @@ public class TrulyScreen extends Screen {
 		// 第 1 行 (ly)：世界名称，对已收回的宠物显示 "已收回"
 		if (isRecalled) {
 			coordsHovered = false;
+			waypointHovered = false;
 			tpDimKey = null;
 			drawClippedScrollingString(g,
 					Component.translatable("trulybestfriends.coords.recalled"),
@@ -1466,6 +1491,9 @@ public class TrulyScreen extends Screen {
 		// 第 2 行 (ly + 10)：限时警告或坐标
 		if (warningText != null && System.currentTimeMillis() < warningUntil
 				&& warningUuid != null && warningUuid.equals(getSelectedUuid())) {
+			// 警告占用了第二行：必须清掉悬停态，否则上一帧残留的 true 会让点击仍然生效。
+			coordsHovered = false;
+			waypointHovered = false;
 			int warnColor = isRecalled ? 0xFFFF55 : 0xFF5555;
 			drawClippedScrollingString(g, warningText, lx, ly + 10, maxTextWidth, warnColor);
 			return;
@@ -1475,10 +1503,17 @@ public class TrulyScreen extends Screen {
 
 		String coordStr = x + " " + y + " " + z;
 		boolean canTp = !dimKey.isEmpty() && minecraft.player != null && minecraft.player.isCreative();
+		// 没有传送能力（生存模式）时，若装了 Xaero's Minimap 且小地图里有宠物所在维度的容器，
+		// 坐标这一行改成「创建临时路径点」的入口。跨维度也允许，只是落点建在宠物那个维度里。
+		boolean canCreateWaypoint = !canTp && !dimKey.isEmpty() && minecraft.player != null
+				&& XaeroWaypointCompat.isAvailable()
+				&& XaeroWaypointCompat.hasWorldForDimension(dimKey);
 		int coordVisibleWidth = Math.min(font().width(coordStr), maxTextWidth);
-		coordsHovered = canTp && mouseX >= lx && mouseX <= lx + coordVisibleWidth
+		boolean coordAreaHovered = mouseX >= lx && mouseX <= lx + coordVisibleWidth
 				&& mouseY >= ly + 10 && mouseY <= ly + 20;
-		int color = coordsHovered ? 0xFFAA00 : 0x000000;
+		coordsHovered = canTp && coordAreaHovered;
+		waypointHovered = canCreateWaypoint && coordAreaHovered;
+		int color = (coordsHovered || waypointHovered) ? 0xFFAA00 : 0x000000;
 		drawClippedScrollingString(g, Component.literal(coordStr), lx, ly + 10,
 				maxTextWidth, color);
 
@@ -1487,7 +1522,27 @@ public class TrulyScreen extends Screen {
 
 		if (coordsHovered) {
 			g.renderTooltip(font(), Component.translatable("trulybestfriends.teleport.hint"), mouseX, mouseY);
+		} else if (waypointHovered) {
+			g.renderTooltip(font(), Component.translatable("trulybestfriends.waypoint.hint"), mouseX, mouseY);
 		}
+	}
+
+	/** 在宠物最后已知位置创建临时路径点。同一只宠物重复创建时，旧点由 tracker 顶掉。 */
+	private void createPetWaypoint() {
+		UUID uuid = getSelectedUuid();
+		if (uuid == null) return;
+		String name = getPetDisplayName(uuid).getString();
+		XaeroWaypointCompat.Handle handle = XaeroWaypointCompat.createTemporaryWaypoint(
+				name, tpX, tpY, tpZ, tpDimKey);
+		if (handle == null) {
+			showWarning(Component.translatable("trulybestfriends.waypoint.failed"), uuid);
+			return;
+		}
+		// 1.20.1 侧没有 Sable 子级坐标，恒参与 10 格自动消失。
+		PetWaypointTracker.register(uuid, handle, true);
+		// 装了世界地图时顺手打开并把画面移到路径点；跨维度会连地图维度一起切过去。
+		// 没装或版本不符时静默失败，路径点本身已经建好了。
+		XaeroWorldMapCompat.openAt(handle.getDimension(), tpX, tpZ);
 	}
 
 	boolean isPetOnShoulder(UUID petUuid) {
@@ -1622,6 +1677,10 @@ public class TrulyScreen extends Screen {
 			return true;
 		}
 		if (button == 0 && petUuids.size() > MAX_VISIBLE && clickScrollbar(mx, my)) return true;
+		if (button == 0 && waypointHovered && tpDimKey != null && !tpDimKey.isEmpty()) {
+			createPetWaypoint();
+			return true;
+		}
 		if (button == 0 && coordsHovered && tpDimKey != null && !tpDimKey.isEmpty()) {
 			trulybestfriends.CHANNEL.sendToServer(new com.whidte.trulybestfriends.network.TeleportToPetPacket(
 					tpDimKey, tpX, tpY, tpZ));

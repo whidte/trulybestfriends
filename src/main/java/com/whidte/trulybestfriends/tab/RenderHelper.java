@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.joml.Matrix4f;
@@ -44,8 +45,14 @@ final class RenderHelper {
 		}
 
 		entity.yBodyRot = 180f + horizontalRotation * 20f;
+		// 必须同步 yBodyRotO，否则 LivingEntityRenderer 的 rotLerp 会从旧的
+		// yBodyRotO（通常为 0）绕到 yBodyRot，得到 ±360° 的差值；
+		entity.yBodyRotO = entity.yBodyRot;
 		entity.setYRot(180f + horizontalRotation * 40f);
-		float pitch = -verticalRotation * 20f;
+		entity.yRotO = entity.getYRot();
+		// 角度先归一化：部分模组模型会把 headPitch 转成弧度后再除以部件数，1460° 会被当成 162°
+		// 而不是 20°，导致脖子和头被拧歪。
+		float pitch = Mth.wrapDegrees(-verticalRotation * 20f);
 		if (unclampedPitch) TrulyConstants.setXRotUnclamped(entity, pitch);
 		else entity.setXRot(pitch);
 		entity.yHeadRot = entity.yHeadRotO = entity.yBodyRot;

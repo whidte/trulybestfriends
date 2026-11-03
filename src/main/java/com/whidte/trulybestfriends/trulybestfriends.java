@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends;
 
 import com.mojang.logging.LogUtils;
 import com.whidte.trulybestfriends.client.ClientPacketHandlers;
+import com.whidte.trulybestfriends.compat.MaidSpellCompat;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.DeletePetDataPacket;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
@@ -146,6 +147,9 @@ public class trulybestfriends {
 
     public trulybestfriends(FMLJavaModLoadingContext context) {
         INSTANCE = this;
+        // 万法皆通的锚定核心会拦截非白名单调用者的序列化与移除，
+        // 必须在任何快照 / 收回发生之前把本模组注册为可信调用者。
+        MaidSpellCompat.register();
         context.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
         MinecraftForge.EVENT_BUS.register(this);
         context.getModEventBus().addListener(this::commonSetup);
@@ -214,6 +218,57 @@ public class trulybestfriends {
             return LoadResult.NOT_A_PET;
         }
         return tryLoadPet(living, owner.getUUID(), level, true);
+    }
+
+    /**
+     * 无主友好生物认领：{@link Config#isClaimablePetWhitelisted} 白名单里的生物在
+     * <b>没有任何归属</b>时，玩家用手动注册物品右击它、或直接骑上它，就登记到该玩家名下。
+     *
+     * <p>只处理「归属为空」的情况 —— 已经有主人的生物不会因为一次右击或骑乘就易主，
+     * 这类目标直接返回 {@link Optional#empty()} 让调用方走原有判定（从而给出正常的失败提示）。</p>
+     *
+     * <p>归属<b>不写进生物自身的 NBT</b>（{@code setOwnerUUID} 只覆盖带 Owner 字段的实体，
+     * 悦灵这类生物根本没有该字段），而是落在本模组的快照目录
+     * {@code <玩家UUID>/<宠物UUID>.nbt}；{@link #getCompatOwnerUUID} 在实体自己说不清归属时
+     * 由 {@link PetSnapshotOwners} 兜底读取。判定通过后走与羽毛相同的注册路径
+     * （{@link #tryLoadPet(LivingEntity, UUID, ServerLevel, boolean)} 的普通模式）。</p>
+     *
+     * <p>性能模式只约束骑乘入口是否调用本方法；右击认领在任何模式下都可用，
+     * 这与「性能模式禁用自动注册、保留手动注册物品」的既有约定一致。</p>
+     */
+    public static Optional<LoadResult> tryClaimOwnerlessPet(ServerPlayer player, Entity target, ServerLevel level) {
+        if (INSTANCE == null) return Optional.empty();
+        if (!(target instanceof LivingEntity living)
+                || target instanceof Player
+                || target instanceof PartEntity<?>) {
+            return Optional.empty();
+        }
+        ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(living.getType());
+        if (entityType == null || !Config.isClaimablePetWhitelisted(entityType.toString())) {
+            return Optional.empty();
+        }
+        loadPetIndex(level);
+        if (getCompatOwnerUUID(living) != null) {
+            // 已经有主人（实体自述、强制归属表或认领时留下的快照都算），认领不接管。
+            return Optional.empty();
+        }
+        if (INSTANCE.countOwnerPets(level, player.getUUID()) >= Config.maxPets) {
+            player.displayClientMessage(
+                    Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
+                            .withStyle(ChatFormatting.RED), true);
+            return Optional.of(LoadResult.LIMIT_REACHED);
+        }
+
+        LoadResult result = tryLoadPet(living, player.getUUID(), level, false);
+        if (result == LoadResult.LIMIT_REACHED) {
+            player.displayClientMessage(
+                    Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
+                            .withStyle(ChatFormatting.RED), true);
+        } else if (result == LoadResult.OK) {
+            // 认领后这只宠物就在玩家身边，直接满足「可传送 / 可收回」的前置条件。
+            updatePetRideableState(level, living.getUUID());
+        }
+        return Optional.of(result);
     }
 
     private static LoadResult tryLoadPet(LivingEntity living, UUID ownerUUID, ServerLevel level,
@@ -375,6 +430,11 @@ public class trulybestfriends {
         UUID mountUUID = mount.getUUID();
         if (isTrackedPet(mountUUID) && isOwnedBy(mount, player.getUUID())) {
             updatePetRideableState(level, mountUUID);
+            return;
+        }
+        // 无主友好生物：第一次被骑乘就认领。性能模式下不自动认领，改由手动注册物品右击。
+        if (!Config.performanceMode) {
+            tryClaimOwnerlessPet(player, mount, level);
         }
     }
 
@@ -443,6 +503,7 @@ public class trulybestfriends {
         trackedPetUUIDs.clear();
         blacklistedPetUUIDs.clear();
         forcedTrackingOwners.clear();
+        PetSnapshotOwners.clear();
         reportedEntityNbtSaveFailures.clear();
         petIndexLoaded = false;
     }
@@ -740,6 +801,8 @@ public class trulybestfriends {
             }
 
             PetIOUtil.writePetSnapshotPreservingRecall(nbtFile, pending.nbt());
+            // 归属就记在快照所在的目录名里，落盘成功后立刻同步内存兜底映射。
+            PetSnapshotOwners.put(pending.petUUID(), pending.ownerUUID());
             if (ownerChanged) {
                 boolean recalled = NbtFileIO.readCompressed(nbtFile).getBoolean("Recalled");
                 updatePetIndexEntry(modDir, pending.ownerName(), pending.typeKey(), pending.petUUID(), recalled);
@@ -869,6 +932,7 @@ public class trulybestfriends {
         } catch (IOException e) {
             LOGGER.warn("Failed to delete pet NBT for {}: {}", petUUID, e.getMessage());
         }
+        PetSnapshotOwners.remove(petUUID);
         // 清理内存缓存
         pendingPetSaves.remove(petUUID);
         removePendingRemovals(ownerUUID, petUUID);
@@ -882,14 +946,36 @@ public class trulybestfriends {
         LOGGER.debug("Cleared pet data and cache for {} (clear-on-death)", petUUID);
     }
 
+    /** 删除失败（读盘、找回、写盘）时推给界面的警告编号，对应 {@link PetWarningPacket} 的类型。 */
+    private static final int DELETE_FAILED_WARNING = 5;
+    /** 删除前“先把宠物释放回世界”失败时的警告编号：宠物数据没丢，但这次删除没做成。 */
+    private static final int DELETE_RELEASE_FAILED_WARNING = 6;
+
     public static boolean deletePetData(ServerPlayer player, UUID petUUID) {
+        return deletePetData(player, petUUID, true);
+    }
+
+    /**
+     * 删除宠物的追踪数据。
+     *
+     * <p>{@code notify} 为 {@code true} 时，每个失败分支都会给玩家界面推一条警告。
+     * 这一步是必需的：客户端摘掉列表条目完全依赖服务端回复的 DELETE 包，
+     * 服务端悄悄返回 {@code false}，玩家看到的就是“点了没反应、宠物还在列表里”。
+     * 存在性探测（{@link PetPresenceProbe}）自己会汇总提示，传 {@code false} 以免重复弹。</p>
+     */
+    public static boolean deletePetData(ServerPlayer player, UUID petUUID, boolean notify) {
         flushPendingPetSaves(player.getUUID());
         PendingPetSave pending = pendingPetSaves.get(petUUID);
         Path petFile = PetIOUtil.getOwnerDir(player).resolve(petUUID + ".nbt");
         boolean ownsPendingSave = pending != null && player.getUUID().equals(pending.ownerUUID());
         boolean isShoulderPet = PetIOUtil.getShoulderEntity(player, petUUID) != null;
         boolean isLoadedOwnedPet = isLoadedOwnedPet(player, petUUID);
-        if (!Files.exists(petFile) && !ownsPendingSave && !isShoulderPet && !isLoadedOwnedPet) return false;
+        if (!Files.exists(petFile) && !ownsPendingSave && !isShoulderPet && !isLoadedOwnedPet) {
+            // 服务端其实什么都不剩了：与其让玩家对着一个永远点不动的按钮，
+            // 不如直接把客户端那条陈旧条目摘掉。
+            dropStaleClientEntry(notify, player, petUUID);
+            return false;
+        }
 
         CompoundTag storedSnapshot = null;
         if (Files.exists(petFile)) {
@@ -897,6 +983,7 @@ public class trulybestfriends {
                 storedSnapshot = NbtFileIO.readCompressed(petFile.toFile());
             } catch (IOException e) {
                 LOGGER.error("Failed to inspect pet NBT before deletion for {}: {}", petUUID, e.getMessage());
+                warnDeleteFailure(notify, player, petUUID, DELETE_FAILED_WARNING);
                 return false;
             }
         }
@@ -907,7 +994,8 @@ public class trulybestfriends {
                 && Config.isNoReviveEntity(storedSnapshot.getString("EntityType"));
         Entity releasedDeadEntity = null;
         if (PetDeathState.shouldReleaseBeforeUntracking(
-                storedSnapshot, Config.deleteStoredPetsDirectly, noReviveSnapshot)) {
+                storedSnapshot, Config.deleteStoredPetsDirectly, noReviveSnapshot)
+                && canRestoreStoredPet(petUUID, storedSnapshot)) {
             if (deadSnapshot != null) {
                 UUID releaseHint = PetIOUtil.ownerFromPetFile(petFile.toFile());
                 releasedDeadEntity = TeleportPetToPlayerPacket.releaseDeadPetForUntracking(
@@ -915,10 +1003,12 @@ public class trulybestfriends {
                         releaseHint != null ? releaseHint : player.getUUID());
                 if (releasedDeadEntity == null) {
                     LOGGER.warn("Aborted deletePetData for {}: dead pet could not be released", petUUID);
+                    warnDeleteFailure(notify, player, petUUID, DELETE_RELEASE_FAILED_WARNING);
                     return false;
                 }
             } else if (!RecallPetPacket.releaseRecalledPet(player, petUUID, player.serverLevel())) {
                 LOGGER.warn("Aborted deletePetData for {}: recalled pet could not be released", petUUID);
+                warnDeleteFailure(notify, player, petUUID, DELETE_RELEASE_FAILED_WARNING);
                 return false;
             }
         }
@@ -941,8 +1031,54 @@ public class trulybestfriends {
         } catch (IOException e) {
             if (releasedDeadEntity != null) releasedDeadEntity.discard();
             LOGGER.error("Failed to delete pet data for {}: {}", petUUID, e.getMessage());
+            warnDeleteFailure(notify, player, petUUID, DELETE_FAILED_WARNING);
             return false;
         }
+    }
+
+    /** 删除失败时向界面推一条警告；探测等内部调用方传 {@code notify=false} 保持静默。 */
+    private static void warnDeleteFailure(boolean notify, ServerPlayer player, UUID petUUID, int warningType) {
+        if (notify) PetWarningPacket.send(player, warningType, petUUID);
+    }
+
+    /**
+     * 服务端已经没有这条宠物的任何痕迹时，顺手把客户端的陈旧条目摘掉。
+     *
+     * <p>否则玩家会看到一条永远点不动的记录：每次点击都走“什么都没找到”分支，
+     * 既不回 DELETE 包，也不改变界面。</p>
+     */
+    private static void dropStaleClientEntry(boolean notify, ServerPlayer player, UUID petUUID) {
+        if (!notify) return;
+        LOGGER.debug("Pet {} has no stored data left; dropping the stale client entry", petUUID);
+        PetSyncTracker.forgetPet(player.getUUID(), petUUID);
+        SyncPetDataPacket.sendToPlayer(player, SyncPetDataPacket.delete(petUUID));
+    }
+
+    /**
+     * 存储快照里的实体类型是否还在注册表中，即“这具身体还能被造出来吗”。
+     *
+     * <p>卸载了对应模组、或模组改过实体 id 之后，快照里的实体已经<b>不可能</b>被还原，
+     * 删除前的“先释放回世界”必然失败。此时跳过释放、直接删数据，
+     * 否则这条记录会永远卡在列表里，而玩家看到的只是“点了没反应”。</p>
+     *
+     * @return 无法判定时返回 {@code true}，保留原本的释放行为
+     */
+    private static boolean canRestoreStoredPet(UUID petUUID, CompoundTag storedSnapshot) {
+        if (storedSnapshot == null) return true;
+        // 两个键都可能记着实体类型：EntityType 是 TBF 自己写的，id 是原版序列化的。
+        // 任一能解析出来就交给还原逻辑去试，别因为其中一个过期就误跳过释放。
+        boolean sawTypeKey = false;
+        for (String key : new String[] { "EntityType", "id" }) {
+            String typeKey = storedSnapshot.getString(key);
+            if (typeKey.isEmpty()) continue;
+            sawTypeKey = true;
+            ResourceLocation id = ResourceLocation.tryParse(typeKey);
+            if (id != null && ForgeRegistries.ENTITY_TYPES.getValue(id) != null) return true;
+        }
+        if (!sawTypeKey) return true;
+        LOGGER.warn("Skipping release of pet {} before untracking: stored entity type is no longer registered",
+                petUUID);
+        return false;
     }
 
     /**
@@ -1013,6 +1149,7 @@ public class trulybestfriends {
             }
             for (Path petFile : petFiles) Files.deleteIfExists(petFile);
             removeMissingPetsFromTeams(ownerDir);
+            PetSnapshotOwners.removeAll(petUUIDs);
 
             PetHealingManager.clearAll(petUUIDs);
             localSyncCandidates.removeIf(candidate -> petUUIDs.contains(candidate.entityUUID()));
@@ -1095,7 +1232,11 @@ public class trulybestfriends {
         if (entity instanceof PartEntity<?>) return null;
         UUID forcedOwner = forcedTrackingOwners.get(entity.getUUID());
         if (forcedOwner != null) return forcedOwner;
-        return getEntityOwnerUUID(entity);
+        UUID reportedOwner = getEntityOwnerUUID(entity);
+        if (reportedOwner != null) return reportedOwner;
+        // 实体自己说不清归属时，用磁盘快照的存放目录兜底：认领无主友好生物时不写生物 NBT
+        // （setOwnerUUID 只覆盖带 Owner 字段的实体），归属只落在 <玩家UUID>/<宠物UUID>.nbt 里。
+        return PetSnapshotOwners.ownerOf(entity.getUUID());
     }
 
     /**
@@ -1222,6 +1363,7 @@ public class trulybestfriends {
     }
 
     private static void deletePetFiles(Path modDir, UUID petUUID) throws IOException {
+        PetSnapshotOwners.remove(petUUID);
         if (!Files.exists(modDir)) return;
         String fileName = petUUID + ".nbt";
         try (var entries = Files.list(modDir)) {
@@ -1515,6 +1657,8 @@ public class trulybestfriends {
 
         try {
             Path modDir = PetIOUtil.getModDir(level);
+            // 归属兜底映射跟着索引一起只载入一次；之后由快照写入 / 删除增量维护。
+            PetSnapshotOwners.reload(modDir);
             File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
 
             if (indexFile.exists()) {

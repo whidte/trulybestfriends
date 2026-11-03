@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -117,6 +118,8 @@ class ActionButton extends AbstractWidget {
 
 		// 按住 Shift：区域收回——忽略冷却和死亡状态
 		if (Screen.hasShiftDown()) {
+			// 客户端不知道服务端最终收走了哪几只，按同一套距离口径把身边 range 格内的点一起清掉。
+			PetWaypointTracker.dismissWithin(screen.areaRecallRange);
 			trulybestfriends.CHANNEL.sendToServer(new AreaRecallPacket(screen.areaRecallRange));
 			return;
 		}
@@ -134,6 +137,9 @@ class ActionButton extends AbstractWidget {
 		}
 
 		setLastClickTime(now);
+		// 这一下是「召唤」还是「收回」都会让宠物离开原来标的位置（召唤=挪到玩家身边，
+		// 收回=进了磁盘），旧位置的临时点都作废，两个方向一并删。
+		PetWaypointTracker.dismiss(uuid);
 		trulybestfriends.CHANNEL.sendToServer(new RecallPetPacket(uuid));
 
 		if (nbt != null) {

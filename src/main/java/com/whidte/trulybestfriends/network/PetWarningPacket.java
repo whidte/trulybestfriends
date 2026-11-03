@@ -13,7 +13,7 @@ import java.util.UUID;
  * 宠物已被收回、已丢失，或召唤队列繁忙而失败时。
  */
 public class PetWarningPacket {
-    /** 0 = 已收回，1 = 已丢失（召唤），2 = 繁忙，3 = 已丢失（收回），4 = 无交换空间 */
+    /** 0 = 已收回，1 = 已丢失（召唤），2 = 繁忙，3 = 已丢失（收回），4 = 无交换空间，5 = 删除失败，6 = 删除失败（无法释放回世界） */
     private final int type;
     private final UUID petUuid;
 

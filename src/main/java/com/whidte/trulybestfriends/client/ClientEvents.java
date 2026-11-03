@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
 import com.whidte.trulybestfriends.tab.SummonWheelData;
 import com.whidte.trulybestfriends.tab.TrulyScreen;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -13,7 +14,6 @@ import net.minecraftforge.client.event.MovementInputUpdateEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RegisterParticleProvidersEvent;
 import net.minecraftforge.client.event.RenderGuiEvent;
-import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -111,6 +111,9 @@ public final class ClientEvents {
         if (event.phase == TickEvent.Phase.END) {
             SummonKeyHandler.tick();
             AreaRecallKeyHandler.tick();
+            PetWaypointTracker.tick();
+            // 跨维度跳转的收尾：地图切到目标维度后要按新比例再写一次相机。
+            XaeroWorldMapCompat.tick();
         }
     }
 
@@ -119,6 +122,8 @@ public final class ClientEvents {
             net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
         SummonWheelData.clear();
         TrulyScreen.clearPendingSyncState();
+        PetWaypointTracker.clear();
+        XaeroWorldMapCompat.clear();
     }
 
 

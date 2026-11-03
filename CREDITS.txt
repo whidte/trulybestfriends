@@ -63,3 +63,19 @@ with credit to it's authors.
 Forge Mod Loader downloads components from the Minecraft Coder Pack
 (http://mcp.ocean-labs.de/index.php/Main_Page) with kind permission from the MCP team.
 
+
+=========================================================================
+
+Side-tab textures
+-----------------
+The four PNGs under
+  src/main/resources/assets/truly_best_friends/textures/gui/side_tab/
+(side_first.png, side_first_sel.png, side_last.png, side_last_sel.png)
+are the unmodified L2Tabs 3.0.6 sprite cells
+  assets/l2tabs/textures/gui/sprites/right/{des,sel}_{0,2}.png
+(28x24 each). They are bundled here because this mod compiles against L2Tabs 3.0.5,
+whose 32x28 side-tab sprites leave a transparent notch at the top-left of the first
+tab; 3.0.6 redrew them at 28x24 with a closed corner.
+
+L2Tabs: Copyright (c) lcy0x1, licensed under LGPL-2.1.
+Replace or drop them if that license is not acceptable for your distribution.

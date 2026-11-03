@@ -124,6 +124,7 @@ Truly Best Friends Forever 是一个 Minecraft 宠物管理模组。它会追踪
 | `/tbf autoRegisterBlacklist` | 将准星指向的生物类型加入自动登记黑名单 |
 | `/tbf noReviveWhitelist` | 将准星指向的生物类型加入不可复活名单 |
 | `/tbf clearOnDeathWhitelist` | 将准星指向的生物类型加入死亡后清除追踪数据的名单 |
+| `/tbf claimablePetWhitelist` | 将准星指向的生物类型加入无主可认领名单，此后它没有主人时可被右击或骑乘认领 |
 | `/tbf clear` | 清空自己的宠物列表，需要在 30 秒内二次确认 |
 
 ## 数据存储位置

@@ -266,6 +266,19 @@ public class Config
             .defineListAllowEmpty("presenceProbeWhitelist", java.util.Arrays.asList(),
                     s -> s instanceof String && ((String) s).contains(":"));
 
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> CLAIMABLE_PET_WHITELIST = BUILDER
+            .comment("可以在没有主人的情况下被认领的生物类型。",
+                    "名单内的生物当前归属为空时，玩家用配置的手动注册物品右击它、或直接骑上它，",
+                    "就会把它登记到自己名下；已经有主人的生物不会被抢走。",
+                    "认领只写本模组自己的快照数据，不改写生物自身的 NBT。",
+                    "performanceMode 下取消「骑乘认领」，右击认领仍然可用。",
+                    "格式：实体 id，例如 \"minecraft:allay\"，或命名空间通配符，例如 \"some_mod:*\"。",
+                    "留空表示关闭该行为。")
+            .defineListAllowEmpty("claimablePetWhitelist", java.util.Arrays.asList(
+                    "minecraft:camel",
+                    "minecraft:allay"
+            ), s -> s instanceof String && ((String) s).contains(":"));
+
     static final ForgeConfigSpec SPEC = BUILDER.build();
 
     public static final java.util.List<String> ownerNbtFields = new java.util.ArrayList<>(java.util.Arrays.asList(
@@ -307,6 +320,8 @@ public class Config
     public static java.util.Set<String> clearOnDeathWhitelist = new java.util.HashSet<>();
     /** 需要在打开标签页时做存在性精确探测的实体类型 id；确证不在世界上的会被清理。 */
     public static java.util.Set<String> presenceProbeWhitelist = new java.util.HashSet<>();
+    /** 无主时可被认领（右击 / 骑乘）的生物类型 id。 */
+    public static java.util.Set<String> claimablePetWhitelist = new java.util.HashSet<>();
 
     /** 复活死亡宠物是否需要配置的物品。 */
     public static boolean isReviveItemRequired() {
@@ -316,7 +331,8 @@ public class Config
     public enum EntityTypeList {
         AUTO_REGISTER_BLACKLIST,
         NO_REVIVE_WHITELIST,
-        CLEAR_ON_DEATH_WHITELIST
+        CLEAR_ON_DEATH_WHITELIST,
+        CLAIMABLE_PET_WHITELIST
     }
 
     /** 将实体类型加入所选的运行时列表并持久化公共配置。 */
@@ -325,11 +341,13 @@ public class Config
             case AUTO_REGISTER_BLACKLIST -> AUTO_REGISTER_BLACKLIST;
             case NO_REVIVE_WHITELIST -> NO_REVIVE_WHITELIST;
             case CLEAR_ON_DEATH_WHITELIST -> CLEAR_ON_DEATH_WHITELIST;
+            case CLAIMABLE_PET_WHITELIST -> CLAIMABLE_PET_WHITELIST;
         };
         java.util.Set<String> runtimeValues = switch (list) {
             case AUTO_REGISTER_BLACKLIST -> autoRegisterBlacklist;
             case NO_REVIVE_WHITELIST -> noReviveWhitelist;
             case CLEAR_ON_DEATH_WHITELIST -> clearOnDeathWhitelist;
+            case CLAIMABLE_PET_WHITELIST -> claimablePetWhitelist;
         };
 
         List<String> updated = new java.util.ArrayList<>(configValue.get());
@@ -389,6 +407,9 @@ public class Config
 
         presenceProbeWhitelist.clear();
         presenceProbeWhitelist.addAll(PRESENCE_PROBE_WHITELIST.get());
+
+        claimablePetWhitelist.clear();
+        claimablePetWhitelist.addAll(CLAIMABLE_PET_WHITELIST.get());
 
     }
 
@@ -475,5 +496,14 @@ public class Config
      */
     public static boolean isPresenceProbeEntity(String entityTypeKey) {
         return EntityTypeListMatcher.matches(presenceProbeWhitelist, entityTypeKey);
+    }
+
+    /**
+     * 检查某个实体类型 id 是否可以在无主时被认领（手动注册物品右击 / 骑乘）。
+     *
+     * <p>名单条目支持命名空间通配符，例如 {@code some_mod:*}。</p>
+     */
+    public static boolean isClaimablePetWhitelisted(String entityTypeKey) {
+        return EntityTypeListMatcher.matches(claimablePetWhitelist, entityTypeKey);
     }
 }

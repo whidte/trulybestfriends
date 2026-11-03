@@ -212,7 +212,7 @@ public final class PetPresenceProbe {
      * 再补上客户端列表条的删除与同步追踪器的遗忘。
      */
     private static void removeMissingPet(ServerPlayer player, Probe probe) {
-        if (!trulybestfriends.deletePetData(player, probe.petUuid)) {
+        if (!trulybestfriends.deletePetData(player, probe.petUuid, false)) {
             trulybestfriends.LOGGER.warn("Presence probe: could not remove missing pet {}", probe.petUuid);
             return;
         }

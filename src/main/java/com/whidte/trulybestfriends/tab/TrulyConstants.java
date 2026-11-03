@@ -204,15 +204,9 @@ final class TrulyConstants {
 	static final ResourceLocation VILLAGER_TEXTURE = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/villager2.png");
 	/** 宠物列表条目纹理，纵向包含普通态和选中态。 */
 	static final ResourceLocation PET_ENTRY = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/pet_entry.png");
-	/** 群体按钮图标。 */
-	static final ResourceLocation SQUAD_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/squad.png");
 	/** 群体按钮的悬停高亮边框。 */
 	static final ResourceLocation SQUAD_BORDER =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/border.png");
-	/** 单项模式按钮图标。 */
-	static final ResourceLocation DETAILS_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/details.png");
 	/** 列表升序排列按钮图标。 */
 	static final ResourceLocation SORT_ASCENDING_ICON =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sort_ascending.png");

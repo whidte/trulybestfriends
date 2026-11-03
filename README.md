@@ -42,6 +42,7 @@
 | `/tbf autoRegisterBlacklist` | 将准星指向的生物类型加入 `autoRegisterBlacklist`，此后不再自动追踪该类型 |
 | `/tbf noReviveWhitelist` | 将准星指向的生物类型加入 `noReviveWhitelist`，使其不可通过复活功能复活 |
 | `/tbf clearOnDeathWhitelist` | 将准星指向的生物类型加入 `clearOnDeathWhitelist`，该类型死亡后会清除追踪数据 |
+| `/tbf claimablePetWhitelist` | 将准星指向的生物类型加入 `claimablePetWhitelist`，此后它在无主时可被右击或骑乘认领 |
 | `/tbf clear` | 清空自己的宠物列表；需在 30 秒内点击聊天确认消息或执行 `/tbf clear confirm` |
 
 ## 安装
@@ -82,6 +83,7 @@
 | `autoRegisterBlacklist` | 见配置 | 不自动登记的实体类型，支持 `namespace:*` 通配符 |
 | `noReviveWhitelist` | 见配置 | 保留掉落物且不可复活的实体类型 |
 | `clearOnDeathWhitelist` | 见配置 | 正常死亡并彻底清除追踪数据的实体类型 |
+| `claimablePetWhitelist` | 见配置 | 无主时可被手动注册物品右击或骑乘认领的生物类型（默认骆驼、悦灵） |
 
 ## 数据存储位置
 

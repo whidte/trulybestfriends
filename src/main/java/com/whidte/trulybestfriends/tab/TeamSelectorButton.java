@@ -5,8 +5,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import org.jetbrains.annotations.NotNull;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
@@ -23,16 +21,6 @@ class TeamSelectorButton extends AbstractWidget {
             1, 0, 4,
             2, -1, 5,
             3, 7, 6
-    };
-    private static final ItemStack[] TEAM_BANNERS = {
-            new ItemStack(Items.WHITE_BANNER),
-            new ItemStack(Items.PURPLE_BANNER),
-            new ItemStack(Items.RED_BANNER),
-            new ItemStack(Items.BLUE_BANNER),
-            new ItemStack(Items.GREEN_BANNER),
-            new ItemStack(Items.BLACK_BANNER),
-            new ItemStack(Items.ORANGE_BANNER),
-            new ItemStack(Items.YELLOW_BANNER)
     };
     private static final String[] TEAM_NAMES = {
             "trulybestfriends.team.white",
@@ -52,7 +40,7 @@ class TeamSelectorButton extends AbstractWidget {
 
     TeamSelectorButton(int x, int y, TrulyScreen screen) {
         super(x, y, TEAM_SELECTOR_BUTTON_SIZE, TEAM_SELECTOR_BUTTON_SIZE,
-                TEAM_BANNERS[screen.selectedTeamIndex()].getHoverName());
+                TeamBanners.forIndex(screen.selectedTeamIndex()).getHoverName());
         this.screen = screen;
     }
 
@@ -88,7 +76,7 @@ class TeamSelectorButton extends AbstractWidget {
                             18, 18,
                             18, 18);
                 }
-                graphics.renderItem(TEAM_BANNERS[team],
+                graphics.renderItem(TeamBanners.forIndex(team),
                         slotX + 1, slotY + 1);
             }
 
@@ -106,7 +94,7 @@ class TeamSelectorButton extends AbstractWidget {
         int frameV = !active ? TEAM_SELECTOR_FRAME_DISABLED_V
                 : centerHovered ? TEAM_SELECTOR_FRAME_HOVERED_V : TEAM_SELECTOR_FRAME_NORMAL_V;
         graphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, width, height, 256, 256);
-        graphics.renderItem(TEAM_BANNERS[screen.selectedTeamIndex()],
+        graphics.renderItem(TeamBanners.forIndex(screen.selectedTeamIndex()),
                 getX() + (width - ICON_SIZE) / 2,
                 getY() + (height - ICON_SIZE) / 2);
         if (!expanded) {
@@ -157,7 +145,7 @@ class TeamSelectorButton extends AbstractWidget {
         int team = optionTeamAt(mouseX, mouseY);
         if (team >= 0) {
             screen.selectTeam(team);
-            setMessage(TEAM_BANNERS[team].getHoverName());
+            setMessage(TeamBanners.forIndex(team).getHoverName());
         }
         expanded = false;
     }

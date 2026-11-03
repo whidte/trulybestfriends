@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
@@ -221,6 +222,8 @@ class SummonToPlayerButton extends AbstractWidget {
             if (nbt != null) {
                 nbt.remove("Recalled");
             }
+            // 召唤放出后宠物落在玩家身边，旧位置的临时点作废。
+            PetWaypointTracker.dismiss(screen.getSelectedUuid());
             trulybestfriends.CHANNEL.sendToServer(directTeleport
                     ? new ReleaseRecalledPetPacket(screen.getSelectedUuid())
                     : new RecallPetPacket(screen.getSelectedUuid()));
@@ -231,6 +234,8 @@ class SummonToPlayerButton extends AbstractWidget {
 
         if (isPetOnShoulder() || screen.isButtonCooldownActive(lastClickTick)) return;
         lastClickTick = screen.currentGameTick();
+        // 宠物在世界上：这一下是把它传送到玩家身边，旧位置的临时点作废。
+        PetWaypointTracker.dismiss(screen.getSelectedUuid());
         trulybestfriends.CHANNEL.sendToServer(directTeleport
                 ? new DirectTeleportPetToPlayerPacket(screen.getSelectedUuid())
                 : new TeleportPetToPlayerPacket(screen.getSelectedUuid()));

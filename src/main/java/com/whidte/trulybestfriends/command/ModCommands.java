@@ -81,6 +81,10 @@ public class ModCommands {
                                 .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> addPointedEntityType(ctx.getSource(),
                                         Config.EntityTypeList.CLEAR_ON_DEATH_WHITELIST)))
+                        .then(Commands.literal("claimablePetWhitelist")
+                                .requires(source -> source.hasPermission(2))
+                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
+                                        Config.EntityTypeList.CLAIMABLE_PET_WHITELIST)))
                         .then(Commands.literal("clear")
                                 .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> requestClear(ctx.getSource()))
@@ -218,6 +222,7 @@ public class ModCommands {
             case AUTO_REGISTER_BLACKLIST -> "trulybestfriends.command.list.auto_register_blacklist";
             case NO_REVIVE_WHITELIST -> "trulybestfriends.command.list.no_revive_whitelist";
             case CLEAR_ON_DEATH_WHITELIST -> "trulybestfriends.command.list.clear_on_death_whitelist";
+            case CLAIMABLE_PET_WHITELIST -> "trulybestfriends.command.list.claimable_pet_whitelist";
         };
         try {
             if (!Config.addEntityType(list, id)) {
@@ -327,6 +332,15 @@ public class ModCommands {
     private static int loadPet(CommandSourceStack source, ServerPlayer player, Entity pointed,
                                boolean informAdmins) {
         ServerLevel level = player.serverLevel();
+
+        // 无主友好生物（默认骆驼、悦灵）：手动注册物品与 /tbf load 都可以直接认领，
+        // 归属落在本模组的快照里，不写生物自身 NBT。
+        java.util.Optional<trulybestfriends.LoadResult> claimed =
+                trulybestfriends.tryClaimOwnerlessPet(player, pointed, level);
+        if (claimed.isPresent()) {
+            return reportLoadResult(source, pointed, claimed.get(),
+                    "trulybestfriends.load.claimed", "trulybestfriends.load.not_a_pet", informAdmins);
+        }
 
         UUID ownerUUID = trulybestfriends.getCompatOwnerUUID(pointed);
         if (ownerUUID != null

@@ -232,6 +232,9 @@ public final class SummonKeyHandler {
 
     private static void sendSummon(UUID petUuid) {
         rememberSummon(petUuid);
+        // 轮盘召唤一定会把宠物挪到玩家身边（服务端按 Recalled 分流成「放出」或「传送」），
+        // 原来标在旧位置的临时点就此作废。
+        PetWaypointTracker.dismiss(petUuid);
         trulybestfriends.CHANNEL.sendToServer(new SummonPetPacket(petUuid));
     }
 
