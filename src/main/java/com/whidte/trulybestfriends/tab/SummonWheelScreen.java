@@ -64,7 +64,22 @@ public final class SummonWheelScreen extends Screen {
     private static final int CENTER_BOTTLE_SIZE = 16;
     private static final int SLOT_SIZE = 40;
     private static final int DEAD_ZONE_RADIUS = 18;
+    /**
+     * 中心宠物名的缩放。原生字形行高 9px，0.75 之后约 6.75px：比全尺寸小一档，中文仍能辨认，
+     * 又和下方 0.5 倍的提示文字拉开层次。
+     */
+    private static final float CENTER_NAME_SCALE = 0.75F;
+    /**
+     * 名字遮挡框的宽度（屏幕像素）：中心徽记边长 50 左右各内缩 3px，即 44。
+     */
     private static final int CENTER_NAME_MAX_WIDTH = 44;
+    /**
+     * 名字的最大宽度，单位是**字体单位**（即未缩放时的像素），由屏宽除以缩放反推：
+     * 44 / 0.75 ≈ 58.7，取 58，渲染后 43.5px。
+     */
+    private static final int CENTER_NAME_MAX_TEXT_WIDTH = (int) (CENTER_NAME_MAX_WIDTH / CENTER_NAME_SCALE);
+    /** 名字块顶边相对轮盘中心的下移量。缩到 0.75 后底边仍在 cy+11，与下方提示文字齐平。 */
+    private static final int CENTER_NAME_Y_OFFSET = 4;
     private static final long CENTER_NAME_SCROLL_START_WAIT_MS = 1000L;
     private static final long CENTER_NAME_SCROLL_MOVE_MS = 4000L;
     private static final long CENTER_NAME_SCROLL_END_WAIT_MS = 1000L;
@@ -316,30 +331,36 @@ public final class SummonWheelScreen extends Screen {
         return nbt == null ? Component.empty() : PetDataLoader.displayName(minecraft, nbt);
     }
 
-    /** 轮盘中心处采用宠物列表风格的名称渲染：过长时横向滚动。 */
+    /** 轮盘中心处采用宠物列表风格的名称渲染：按 {@link #CENTER_NAME_SCALE} 缩小，过长时横向滚动。 */
     private void renderCenterName(GuiGraphics graphics, Component name, int centerX, int centerY, UUID petUuid) {
         if (!petUuid.equals(centerNamePet)) {
             centerNamePet = petUuid;
             centerNameScrollStartMillis = System.currentTimeMillis();
         }
         int textWidth = font.width(name);
-        int nameX = centerX - CENTER_NAME_MAX_WIDTH / 2;
-        int nameY = centerY + 2;
-        graphics.enableScissor(nameX, nameY - 1, nameX + CENTER_NAME_MAX_WIDTH, nameY + 10);
+        int boxWidth = Math.round(CENTER_NAME_MAX_TEXT_WIDTH * CENTER_NAME_SCALE);
+        int boxHeight = Math.round(font.lineHeight * CENTER_NAME_SCALE);
+        int boxX = centerX - boxWidth / 2;
+        int boxY = centerY + CENTER_NAME_Y_OFFSET;
+        graphics.enableScissor(boxX, boxY - 1, boxX + boxWidth, boxY + boxHeight + 1);
+        graphics.pose().pushPose();
         try {
-            if (textWidth <= CENTER_NAME_MAX_WIDTH) {
-                graphics.drawCenteredString(font, name, centerX, nameY, 0xFFFFFF);
+            graphics.pose().translate(boxX, boxY, 0.0F);
+            graphics.pose().scale(CENTER_NAME_SCALE, CENTER_NAME_SCALE, 1.0F);
+            if (textWidth <= CENTER_NAME_MAX_TEXT_WIDTH) {
+                graphics.drawCenteredString(font, name, CENTER_NAME_MAX_TEXT_WIDTH / 2, 0, 0xFFFFFF);
             } else {
-                int overflow = textWidth - CENTER_NAME_MAX_WIDTH;
+                int overflow = textWidth - CENTER_NAME_MAX_TEXT_WIDTH;
                 long elapsed = Math.floorMod(System.currentTimeMillis() - centerNameScrollStartMillis,
                         CENTER_NAME_SCROLL_CYCLE_MS);
                 long movingElapsed = elapsed - CENTER_NAME_SCROLL_START_WAIT_MS;
                 int scrollOffset = movingElapsed <= 0 ? 0
                         : movingElapsed >= CENTER_NAME_SCROLL_MOVE_MS ? overflow
                         : (int) (overflow * movingElapsed / (float) CENTER_NAME_SCROLL_MOVE_MS);
-                graphics.drawString(font, name, nameX - scrollOffset, nameY, 0xFFFFFF);
+                graphics.drawString(font, name, -scrollOffset, 0, 0xFFFFFF);
             }
         } finally {
+            graphics.pose().popPose();
             graphics.disableScissor();
         }
     }

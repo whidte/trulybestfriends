@@ -36,8 +36,6 @@ public final class PetHealingManager {
     private static final int ADVANCED_PULSE_INTERVAL_INDEX = 6;
     private static final int DURATION_PER_CLICK_INDEX = 7;
     private static final int MAX_DURATION_INDEX = 8;
-    private static final int FLAT_AMOUNT_INDEX = 9;
-    private static final int MAX_HEALTH_FRACTION_INDEX = 10;
 
     static final String HEALING_TAG = "Healing";
     private static final String INDEX_FILE_NAME = "pets_index.nbt";

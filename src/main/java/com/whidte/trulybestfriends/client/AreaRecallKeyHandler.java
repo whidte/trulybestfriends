@@ -171,6 +171,8 @@ public final class AreaRecallKeyHandler {
     }
 
     private static void sendAreaRecall(int range) {
+        // 与 ActionButton 的 Shift 点击同一条路：先把身边这个半径内的临时点清掉，再发包。
+        PetWaypointTracker.dismissWithin(range);
         PacketDistributor.sendToServer(new AreaRecallPacket(Mth.clamp(range, 1, 16)));
     }
 

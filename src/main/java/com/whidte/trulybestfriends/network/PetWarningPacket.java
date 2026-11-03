@@ -19,7 +19,7 @@ public class PetWarningPacket implements CustomPacketPayload {
     public static final Type<PetWarningPacket> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(trulybestfriends.MODID, "pet_warning"));
     public static final StreamCodec<FriendlyByteBuf, PetWarningPacket> STREAM_CODEC = StreamCodec.of((buf, packet) -> encode(packet, buf), PetWarningPacket::decode);
     @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
-    /** 0 = 已收回，1 = 已丢失（召唤），2 = 繁忙，3 = 已丢失（收回），4 = 无交换空间 */
+    /** 0 = 已收回，1 = 已丢失（召唤），2 = 繁忙，3 = 已丢失（收回），4 = 无交换空间，5 = 删除失败，6 = 删除失败（无法释放回世界） */
     private final int type;
     private final UUID petUuid;
 

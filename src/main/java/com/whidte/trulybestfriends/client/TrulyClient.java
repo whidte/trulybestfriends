@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
 import com.whidte.trulybestfriends.tab.SummonWheelData;
 import com.whidte.trulybestfriends.tab.TrulyScreen;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -15,7 +16,6 @@ import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -130,6 +130,9 @@ public final class TrulyClient {
     private static void onClientTick(ClientTickEvent.Post event) {
         SummonKeyHandler.tick();
         AreaRecallKeyHandler.tick();
+        PetWaypointTracker.tick();
+        // 跨维度跳转的收尾：地图切到目标维度后要按新比例再写一次相机。
+        XaeroWorldMapCompat.tick();
     }
 
     /** 断开连接时清空仅客户端持有的静态快照，避免跨服务器残留过期宠物数据。 */
@@ -137,6 +140,8 @@ public final class TrulyClient {
             net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
         SummonWheelData.clear();
         TrulyScreen.clearPendingSyncState();
+        PetWaypointTracker.clear();
+        XaeroWorldMapCompat.clear();
     }
 
 

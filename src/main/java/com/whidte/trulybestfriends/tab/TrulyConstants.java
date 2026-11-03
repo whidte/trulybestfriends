@@ -190,15 +190,9 @@ final class TrulyConstants {
 	static final ResourceLocation DELETE_ICON_HIGHLIGHTED = ResourceLocation.withDefaultNamespace("widget/cross_button_highlighted");
 	/** 模组内通用操作按钮的自定义纹理。 */
 	static final ResourceLocation WIDGET_BUTTON = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/widget_button.png");
-	/** 群体按钮图标。 */
-	static final ResourceLocation SQUAD_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/squad.png");
 	/** 群体按钮的悬停高亮边框。 */
 	static final ResourceLocation SQUAD_BORDER =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/border.png");
-	/** 单项模式按钮图标。 */
-	static final ResourceLocation DETAILS_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/details.png");
 	/** 列表升序排列按钮图标。 */
 	static final ResourceLocation SORT_ASCENDING_ICON =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sort_ascending.png");

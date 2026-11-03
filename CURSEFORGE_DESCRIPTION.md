@@ -133,6 +133,7 @@ The following commands require permission level 2. Registering your own pet with
 | `/tbf autoRegisterBlacklist` | Adds the targeted entity type to the automatic registration blacklist |
 | `/tbf noReviveWhitelist` | Adds the targeted entity type to the non-revivable list |
 | `/tbf clearOnDeathWhitelist` | Adds the targeted entity type to the list that clears tracking data after death |
+| `/tbf claimablePetWhitelist` | Adds the targeted entity type to the list of ownerless mobs that can be claimed by right-clicking or riding them |
 | `/tbf clear` | Clears your pet list after a second confirmation within 30 seconds |
 
 ## Data Storage

@@ -35,6 +35,8 @@ public final class ClientPacketHandlers {
                     case 2 -> "trulybestfriends.teleport.busy_warning";
                     case 3 -> "trulybestfriends.recall.lost_warning";
                     case 4 -> "trulybestfriends.ride_swap.no_space_warning";
+                    case 5 -> "trulybestfriends.delete.failed";
+                    case 6 -> "trulybestfriends.delete.release_failed";
                     default -> "trulybestfriends.teleport.lost_warning";
                 });
                 screen.showWarning(msg, packet.getPetUuid());
