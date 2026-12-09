@@ -5,7 +5,6 @@ import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -766,6 +765,16 @@ public class TeleportPetToPlayerPacket {
     public static void cancelPendingSummons(UUID playerUuid, UUID petUuid) {
         for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
             if (pending.playerUuid.equals(playerUuid) && pending.petUuid.equals(petUuid)) {
+                finishPendingSummon(pending);
+            }
+        }
+    }
+
+    /** 不限主人，取消所有指向指定宠物的排队召唤并释放强制加载区块。 */
+    public static void cancelPendingSummonsForPet(UUID petUuid) {
+        if (petUuid == null) return;
+        for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
+            if (pending.petUuid.equals(petUuid)) {
                 finishPendingSummon(pending);
             }
         }

@@ -226,34 +226,6 @@ public final class PetIOUtil {
                 : null;
     }
 
-    // ---- 安全 Y 搜索 ----
-
-    /** 为给定实体在 (x, yBase, z) 附近寻找安全的 Y，向上最多扫描 5 格。 */
-    public static double findSafeY(ServerLevel level, double x, double yBase, double z, Entity entity) {
-        float hw = entity instanceof LivingEntity le ? le.getBbWidth() / 2f : 0.3f;
-        float h = entity instanceof LivingEntity le ? le.getBbHeight() : 1.8f;
-        return findSafeY(level, x, yBase, z, hw, h, entity);
-    }
-
-    /** 在给定显式半宽和高度的情况下，寻找 (x, yBase, z) 附近安全的 Y。 */
-    public static double findSafeY(ServerLevel level, double x, double yBase, double z, float hw, float h) {
-        return findSafeY(level, x, yBase, z, hw, h, null);
-    }
-
-    private static double findSafeY(ServerLevel level, double x, double yBase, double z, float hw, float h, Entity entity) {
-        for (int dy = 0; dy <= 5; dy++) {
-            double y = yBase + dy;
-            AABB box = new AABB(x - hw, y, z - hw, x + hw, y + h, z + hw);
-            // RevivePetPacket 不传实体（使用 noCollision(box) 重载）；
-            // 其他调用方传入实体（使用 noCollision(entity, box) 重载）。
-            boolean safe = (entity != null)
-                    ? level.noCollision(entity, box) && !level.containsAnyLiquid(box)
-                    : level.noCollision(box) && !level.containsAnyLiquid(box);
-            if (safe) return y;
-        }
-        return yBase;
-    }
-
     public static Vec3 findSafePositionNearPlayer(ServerLevel level, ServerPlayer player, Entity entity,
                                                    int minRadius, int maxRadius, int attemptsPerRadius) {
         float halfWidth = entity instanceof LivingEntity living ? living.getBbWidth() / 2f : 0.3f;

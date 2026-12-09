@@ -57,33 +57,67 @@
 
 ## 配置
 
-配置文件位于 `config/trulybestfriends-common.toml`：
+配置文件位于 `config/trulybestfriends-common.toml`，共 35 项。以 `Whitelist` / `Blacklist` 结尾的名单类配置，也可以用 `/tbf autoRegisterBlacklist` 等指令将准星生物直接写入（详见上表指令）。
+
+### 扫描与性能
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `performanceMode` | `false` | 禁用自动登记和高开销扫描，改用指令或手动登记物品登记宠物 |
-| `performanceModeSyncIntervalTicks` | `5` | 性能模式下按已追踪 UUID 更新实体的间隔（tick） |
-| `ownerNbtFields` | `Owner`, `OwnerUUID` 等 | 为非 OwnableEntity 实体解析主人 UUID 的 NBT 路径，支持嵌套路径 |
-| `syncIntervalTicks` | `103` | 全量扫描已加载可归属实体并同步到磁盘的间隔（tick，`0` 为关闭） |
-| `localSyncIntervalTicks` | `5` | 扫描附近实体的间隔（tick） |
-| `savePetDataCooldownTicks` | `100` | 将缓存宠物数据写入磁盘的间隔（tick）；玩家登出和服务器关闭时立即写入 |
-| `recallRange` | `16.0` | 收回宠物的最大距离（格），`-1` 为无限 |
-| `recallCooldownMs` | `3000` | 收回、召唤操作的冷却时间（毫秒，最低 250） |
-| `maxPets` | `64` | 单名玩家最多追踪的宠物数 |
+| `performanceMode` | `false` | 关闭驯服事件、实体加入、附近扫描与全量扫描触发的自动登记，只能靠 `/tbf load` 或手动登记物品登记宠物 |
+| `performanceModeSyncIntervalTicks` | `5` | 性能模式下按已追踪 UUID 更新实体的间隔（tick，1~1200） |
+| `syncIntervalTicks` | `103` | 全量兜底扫描已加载有主实体并同步其数据的间隔（tick，`0` 为关闭，上限 1200） |
+| `localSyncIntervalTicks` | `5` | 扫描玩家附近实体的间隔（tick，1~100） |
+| `savePetDataCooldownTicks` | `100` | 将缓存宠物数据写入磁盘的间隔（tick，1~1200）；玩家登出和服务器关闭时总是立即写入 |
+| `enableLoginLoadDiagnostics` | `false` | 登录时校验宠物 `.nbt` 文件并在聊天中报告实体序列化失败，仅用于调试 |
+
+### 归属识别与名单
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `ownerNbtFields` | `Owner`, `OwnerUUID`, `ForgeCaps.mob_controller:mob_control.ControllerUUID` | 为非 OwnableEntity 实体解析主人 UUID 的 NBT 路径，点号支持嵌套，按顺序依次尝试 |
+| `autoRegisterBlacklist` | 见配置 | 不自动登记的实体类型，支持 `namespace:*` 通配符；只阻止未来的自动登记，不移除已追踪的宠物 |
+| `claimablePetWhitelist` | `minecraft:camel`, `minecraft:allay` | 无主时可被手动登记物品右击或骑乘认领的生物类型；认领只写本模组的快照数据，不改写实体 NBT |
+| `noReviveWhitelist` | `modulargolems:*` | 保留掉落物且不可复活的实体类型，死亡时正常掉落战利品且复活按钮禁用 |
+| `clearOnDeathWhitelist` | 见配置 | 按不可复活处理，并且死亡时连存储的 NBT 与内存缓存一并清除的实体类型 |
+| `presenceProbeWhitelist` | 空（关闭） | 打开宠物页时对这些类型做存在性精确探测；确证已不在世界上的会从列表、磁盘与内存缓存中一并删除 |
+
+### 收回、召唤与上限
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `maxPets` | `64` | 单名玩家最多追踪的宠物数（1~512） |
+| `recallRange` | `16.0` | 收回宠物的最大距离（格，`-1` 为无限，上限 64） |
+| `recallCooldownMs` | `3000` | 收回、召唤操作的冷却时间（毫秒，最低 250 = 5 tick） |
+| `areaRecallDefaultRange` | `8` | 范围收回的默认半径（1~16 格，可用滚轮调节） |
+| `maxPendingSummons` | `6` | 每名玩家的待处理召唤上限，同时决定八支队伍每队的槽位数（1~8） |
 | `deleteStoredPetsDirectly` | `false` | 删除已收回或死亡宠物时，是否直接删除存储数据而不释放实体 |
-| `areaRecallDefaultRange` | `8` | 范围收回的默认半径（1~16 格） |
-| `maxPendingSummons` | `6` | 每名玩家的待处理召唤上限，同时决定每支队伍的槽位数（1~8） |
-| `reviveItem` | `minecraft:totem_of_undying` | 复活宠物所需物品 ID，留空则不消耗物品 |
-| `reviveItemCount` | `1` | 复活所需物品数量 |
-| `reviveCooldownSeconds` | `120` | 复活冷却时间（秒） |
+| `bossFightPetLimit` | `-1` | 防围殴：玩家能看到 Boss 血条时，每 20 tick 随机收回其附近的已追踪宠物，直到剩余数量降到该值（`-1` 为关闭，上限 512）；队伍内与骑乘中的宠物不受影响 |
+| `summonBottleRightOffset` | `8` | 召唤键瓶子动画与屏幕右边缘之间的间距（GUI 像素） |
+| `summonBottleVerticalOffset` | `0` | 召唤键瓶子动画相对屏幕中心的垂直偏移（GUI 像素，-4096~4096） |
+
+### 登记与复活
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
 | `manualRegisterItem` | `minecraft:feather` | 手动登记宠物使用的物品 |
-| `consumeManualRegisterItem` | `false` | 手动登记成功后是否消耗物品 |
-| `healHungerCost` | `3` | 普通治疗消耗的饥饿值 |
-| `advancedHealHungerCost` | `9` | Shift 高级治疗消耗的饥饿值 |
-| `autoRegisterBlacklist` | 见配置 | 不自动登记的实体类型，支持 `namespace:*` 通配符 |
-| `noReviveWhitelist` | 见配置 | 保留掉落物且不可复活的实体类型 |
-| `clearOnDeathWhitelist` | 见配置 | 正常死亡并彻底清除追踪数据的实体类型 |
-| `claimablePetWhitelist` | 见配置 | 无主时可被手动注册物品右击或骑乘认领的生物类型（默认骆驼、悦灵） |
+| `consumeManualRegisterItem` | `false` | 手动登记成功后是否消耗物品；登记失败或创造模式下不消耗 |
+| `manualRegisterItemConsumeCount` | `1` | 登记成功后消耗的物品数量（1~64） |
+| `reviveItem` | `minecraft:totem_of_undying` | 复活宠物所需物品 ID，留空则表示不需要物品、冷却结束即可复活 |
+| `reviveItemCount` | `1` | 复活所需物品数量（1~64，`reviveItem` 为空时忽略） |
+| `reviveCooldownSeconds` | `120` | 复活宠物的冷却时间（秒，0~86400） |
+
+### 治疗
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `healHungerCost` | `3` | 普通治疗消耗的饱食度点数（0~20，创造模式免费） |
+| `advancedHealHungerCost` | `9` | Shift 高级治疗消耗的饱食度点数（0~20，创造模式免费） |
+| `healPulseIntervalTicks` | `50` | 普通治疗脉冲之间的间隔（tick，1~1200） |
+| `advancedHealPulseIntervalTicks` | `25` | 高级治疗脉冲之间的间隔（tick，1~1200） |
+| `healDurationPerClickTicks` | `300` | 一次点击增加的治疗时长（tick） |
+| `healMaxDurationTicks` | `1200` | 最大剩余治疗时长（tick）；会使结果超过该值的一次点击将被拒绝 |
+| `healFlatAmount` | `1.0` | 每次脉冲恢复的固定生命值 |
+| `healMaxHealthFraction` | `0.01` | 每次脉冲恢复的宠物最大生命值比例（`0.01` = 1%） |
 
 ## 数据存储位置
 

@@ -397,6 +397,4 @@ public class SyncPetDataPacket {
     public boolean isFirstBatch() { return firstBatch; }
     public boolean isLastBatch() { return lastBatch; }
     public boolean isFragment() { return mode == MODE_FRAGMENT; }
-    public int getFragmentIndex() { return fragmentIndex; }
-    public int getFragmentCount() { return fragmentCount; }
 }

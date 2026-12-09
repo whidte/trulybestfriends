@@ -183,9 +183,7 @@ public class Config
                     "格式：实体 id，例如 \"minecraft:villager\"，或命名空间通配符，例如 \"some_mod:*\"。",
                     "这些类型的宠物仍会被追踪，但死亡时会正常掉落战利品，且它们的复活按钮会被禁用。")
             .defineListAllowEmpty("noReviveWhitelist", java.util.Arrays.asList(
-                    "modulargolems:metal_golem",
-                    "modulargolems:humanoid_golem",
-                    "modulargolems:dog_golem"
+                    "modulargolems:*"
             ), s -> s instanceof String && ((String) s).contains(":"));
 
     public static final ForgeConfigSpec.ConfigValue<List<? extends String>> CLEAR_ON_DEATH_WHITELIST = BUILDER

@@ -20,6 +20,8 @@ final class TrulyConstants {
 	static final int ENTRY_TEXTURE_WIDTH = 40;
 	/** 单个宠物条目的完整显示高度，与 pet_entry.png 中单帧高度一致。 */
 	static final int ENTRY_HEIGHT = 37;
+	/** 条目贴图九宫格的角片边长：四角固定 5×5，其余五片随条目尺寸拉伸。 */
+	static final int ENTRY_SLICE = 5;
 	/** 相邻两行宠物条目的纵向步长，比完整高度少 1 像素。 */
 	static final int ENTRY_ROW_STEP = ENTRY_HEIGHT - 1;
 	/** 相邻宠物条目的横向步长；比条目宽度少 1 像素以共用边框。 */
@@ -52,8 +54,7 @@ final class TrulyConstants {
 	static final int LIST_MODE_CONTROL_OFFSET_X = SEARCH_TOGGLE_OFFSET_X + SEARCH_TOGGLE_SIZE + LIST_CONTROL_GAP_X;
 	/** 物种筛选器或搜索框的共享宽度。 */
 	static final int LIST_MODE_CONTROL_WIDTH = 60;
-	/** 主面板内深色列表框的左右内边缘相对于标签页面板左边缘的 X 坐标（右值为不含）。 */
-	static final int LIST_BOX_LEFT = 5;
+	/** 主面板内深色列表框的右内边缘相对于标签页面板左边缘的 X 坐标（不含）。 */
 	static final int LIST_BOX_RIGHT = 171;
 	/** 排序方向按钮的边长，同时也是其贴图的原始尺寸。 */
 	static final int SORT_BUTTON_SIZE = 10;
@@ -117,8 +118,6 @@ final class TrulyConstants {
 
 	/** 群体图标按钮的尺寸（正方形点击区域）。 */
 	static final int SQUAD_SIZE = 8;
-	/** 群体图标在点击区域内绘制的尺寸（由 8x8 源图缩放而来）。 */
-	static final int SQUAD_ICON_SIZE = 8;
 	/** 群体按钮相对于标签页面板左边缘的 X 偏移（位于召唤按钮右侧）。 */
 	static final int SQUAD_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W + 2;
 	/** 群体按钮相对于标签页面板上边缘的 Y 偏移。 */
@@ -204,9 +203,6 @@ final class TrulyConstants {
 	static final ResourceLocation VILLAGER_TEXTURE = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/villager2.png");
 	/** 宠物列表条目纹理，纵向包含普通态和选中态。 */
 	static final ResourceLocation PET_ENTRY = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/pet_entry.png");
-	/** 群体按钮的悬停高亮边框。 */
-	static final ResourceLocation SQUAD_BORDER =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/border.png");
 	/** 列表升序排列按钮图标。 */
 	static final ResourceLocation SORT_ASCENDING_ICON =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sort_ascending.png");

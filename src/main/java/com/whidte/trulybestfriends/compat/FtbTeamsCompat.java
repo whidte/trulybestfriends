@@ -18,11 +18,23 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** 可选的 FTB Teams 联盟桥接，用于本模组追踪的实体。 */
 public final class FtbTeamsCompat {
-    private static final boolean LOADED = ModList.get().isLoaded("ftbteams");
+    private static final boolean LOADED = ModList.get() != null && ModList.get().isLoaded("ftbteams");
     private static final Map<OwnerCacheKey, UUID> STORED_OWNERS = new ConcurrentHashMap<>();
     private static final Set<Path> LOADED_WORLDS = ConcurrentHashMap.newKeySet();
 
     private FtbTeamsCompat() {}
+
+    /** 从 FTB Teams 主人缓存中移除指定宠物（宠物被删除或 clearOnDeath 清理时调用）。 */
+    public static void forgetPet(UUID petUUID) {
+        if (petUUID == null) return;
+        STORED_OWNERS.keySet().removeIf(key -> petUUID.equals(key.petUUID()));
+    }
+
+    /** 服务端停止时清空静态缓存，避免跨存档残留。 */
+    public static void clear() {
+        STORED_OWNERS.clear();
+        LOADED_WORLDS.clear();
+    }
 
     public static boolean areAllied(Entity first, Entity second) {
         if (!LOADED || second == null || first.level().isClientSide()) return false;
