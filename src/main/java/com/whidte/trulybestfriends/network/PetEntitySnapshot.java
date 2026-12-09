@@ -46,10 +46,6 @@ public final class PetEntitySnapshot {
         return copyRootEntityOnly(nbt);
     }
 
-    public static Entity restore(CompoundTag snapshot, UUID expectedUuid, ServerLevel level) {
-        return restore(snapshot, expectedUuid, level, null);
-    }
-
     /**
      * 重建已存储的宠物。
      *

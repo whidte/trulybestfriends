@@ -61,12 +61,24 @@ public final class PetTeamData {
 
     /** 从该主人文件中的所有编队中移除某个宠物。 */
     public static synchronized void removePet(Path ownerDir, UUID petUuid) throws IOException {
+        removePetAndGetUpdated(ownerDir, petUuid);
+    }
+
+    /**
+     * 从该主人文件中的所有编队中移除某个宠物；
+     * 若编队文件实际发生变化并写盘，返回更新后的完整编队数据，否则返回 {@code null}。
+     */
+    public static synchronized CompoundTag removePetAndGetUpdated(Path ownerDir, UUID petUuid) throws IOException {
         File file = ownerDir.resolve(FILE_NAME).toFile();
-        if (!file.exists()) return;
+        if (!file.exists()) return null;
         CompoundTag existing = NbtFileIO.readCompressed(file);
         CompoundTag normalized = normalize(existing, Config.maxPendingSummons,
                 uuid -> !uuid.equals(petUuid) && Files.isRegularFile(ownerDir.resolve(uuid + ".nbt")));
-        if (!normalized.equals(existing)) NbtFileIO.writeCompressed(normalized, file);
+        if (!normalized.equals(existing)) {
+            NbtFileIO.writeCompressed(normalized, file);
+            return normalized;
+        }
+        return null;
     }
 
     /** 以规范化方式读取队伍文件，文件不存在时创建它。 */

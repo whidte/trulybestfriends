@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 其宠物到底在不在世界上。
  *
  * <p>玩家每次打开宠物标签页（{@code RequestPetDataPacket} 的全量列表分支）时调用
- * {@link #requestFor(ServerPlayer)}，把该玩家名下命中名单、且「本该在世界里」的宠物排进队列；
+ * {@link #requestFor(ServerPlayer, Map)}，把该玩家名下命中名单、且「本该在世界里」的宠物排进队列；
  * 每个 tick 由 {@code trulybestfriends.onServerTick} 驱动 {@link #tick(MinecraftServer)} 逐个复查。
  * <b>确证不在世界上</b>的宠物会被从宠物列表、磁盘 NBT 与内存缓存中一并删除。</p>
  *
@@ -81,21 +81,11 @@ public final class PetPresenceProbe {
     }
 
     /**
-     * 玩家打开宠物标签页时调用：把该玩家名下命中名单、且本该在世界里的宠物排进探测队列。
+     * 玩家打开宠物标签页时调用：把该玩家名下命中名单、且本该在世界里的宠物排进探测队列，
+     * 并复用调用方已解析好的宠物快照以省掉第二轮读盘。
      *
      * <p>调用点必须在本轮待落盘快照刷完之后（{@code RequestPetDataPacket} 已经这么做了），
-     * 否则读到的是过期快照。</p>
-     */
-    public static void requestFor(ServerPlayer player) {
-        requestFor(player, null);
-    }
-
-    /**
-     * 与 {@link #requestFor(ServerPlayer)} 相同，但可复用调用方已解析好的宠物快照。
-     *
-     * <p>打开宠物界面时 {@code RequestPetDataPacket} 刚把同一批文件全部读过一遍，
-     * 把结果传进来即可省掉第二轮读盘；传入 null 或某个 UUID 缺失时自动回退到读盘，
-     * 行为与原实现一致。</p>
+     * 否则读到的是过期快照；传入 null 或某个 UUID 缺失时自动回退到读盘。</p>
      */
     public static void requestFor(ServerPlayer player, Map<UUID, CompoundTag> preRead) {
         if (Config.presenceProbeWhitelist.isEmpty()) return;
@@ -258,6 +248,17 @@ public final class PetPresenceProbe {
             trulybestfriends.releaseForcedChunk(probe.level, probe.chunkX, probe.chunkZ);
         }
         iterator.remove();
+    }
+
+    /** 取消所有指向指定宠物的待处理存在性探测并释放其强制加载区块。 */
+    public static void cancel(UUID petUuid) {
+        if (petUuid == null || pendingProbes.isEmpty()) return;
+        for (Iterator<Probe> iterator = pendingProbes.iterator(); iterator.hasNext();) {
+            Probe probe = iterator.next();
+            if (petUuid.equals(probe.petUuid)) {
+                finish(iterator, probe);
+            }
+        }
     }
 
     /** 服务端停止时丢弃全部队列并释放强制加载的区块。 */

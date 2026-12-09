@@ -2,6 +2,23 @@
 
 ## 未发布
 
+### 修复：`clearOnDeathWhitelist` 死亡后残留数据、事件优先级与客户端缓存同步
+
+- **禁止扫描濒死/已死实体**：在所有周期扫描、本地扫描、性能模式扫描与自动注册入口增加 `isAlive() && !isDeadOrDying()` 守卫（`PetClearOnDeath.shouldSyncLivingState`），防止 `clearOnDeathWhitelist` 实体在约 20 tick 的死亡动画期间被重新登记写回磁盘。
+- **降低死亡事件监听优先级**：将 `onLivingDeath` 从 `EventPriority.HIGHEST` 调整为 `EventPriority.LOWEST` 并忽略已取消事件；同时在 `tryStoreFatalPet` 中提前短路 `isNoReviveEntity`，避免其他模组取消死亡（如免死/替死机制）时被提前误清数据与治疗状态。
+- **补全服务端内存与磁盘清理**：清理 `clearOnDeath` 宠物时同步清理 `localSyncCandidates`、跨主人目录旧文件与编队记录、`TeleportPetToPlayerPacket` 待处理召唤、`PetPresenceProbe` 待处理探测、`PetSyncTracker` 全部玩家指纹、`FtbTeamsCompat` 主人缓存及 `indexCache` / `forcedTrackingOwners`。
+- **同步清除在线客户端缓存**：清理完成后主动向受影响的在线玩家推送 `SyncPetDataPacket.delete`，若编队成员变化则一并推送 `TeamDataPacket`，即时刷新宠物面板与召唤轮盘。
+
+### 清理：移除两分支确认无用的死代码
+
+- 清理 `trulybestfriends`、`PetEntitySnapshot`、`PetIOUtil`（已废弃的 `findSafeY` 重载簇）、`PetPresenceProbe`、`SyncPetDataPacket`、`TrulyScreen`、`IconNavigationButton`、`SortToggleButton`、`TrulyConstants` 中 0 引用的方法、字段、常量与未使用的 import，并新增 `ClearOnDeathCleanupSmokeTest` 回归测试。
+
+### 调整：`noReviveWhitelist` 默认改用命名空间通配
+
+- 默认值原来是三个具名条目（`modulargolems:metal_golem`、`humanoid_golem`、`dog_golem`），现合并为一条 `modulargolems:*`，该模组的其它傀儡（含附属或自定义的）也一并按「保留掉落物、不可复活」处理。
+- 通配写法一直受支持（`EntityTypeListMatcher` 的 `namespace:*` 匹配，指令表里也早有说明），只是默认值没跟上；`autoRegisterBlacklist`、`clearOnDeathWhitelist`、`claimablePetWhitelist` 同理可写通配。
+- **已存在的 `config/trulybestfriends-common.toml` 不会被自动改写**：列表值属于玩家配置，升级后仍保留原来的三条具名条目。想用通配需把这三行手动换成 `modulargolems:*`（或删掉该文件让模组重新生成）。
+
 ### 调整：未选中的侧标签改到面板背景（empty.png）之下绘制
 
 - 侧标签 `x = leftPos + 172`、宽 28，会压住面板右边缘 4px。未选中态原来和选中态一样画在面板之上，那 4px 盖在面板边缘上显得"浮着"。

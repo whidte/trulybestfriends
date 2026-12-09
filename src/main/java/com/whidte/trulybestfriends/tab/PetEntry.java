@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static com.whidte.trulybestfriends.tab.RenderHelper.blitNineSlice;
 import static com.whidte.trulybestfriends.tab.RenderHelper.detectMultipartYBase;
 import static com.whidte.trulybestfriends.tab.RenderHelper.buildMultipartPose;
 import static com.whidte.trulybestfriends.tab.RenderHelper.multipartPitchRadians;
@@ -53,8 +54,8 @@ class PetEntry extends AbstractWidget {
 	public void renderWidget(@NotNull GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
 		boolean isSelected = isSelected();
 		int vOffset = isSelected ? ENTRY_HEIGHT : 0;
-		guiGraphics.blit(PET_ENTRY, getX(), getY(), ENTRY_WIDTH, ENTRY_HEIGHT,
-				0, vOffset, ENTRY_TEXTURE_WIDTH, ENTRY_HEIGHT,
+		blitNineSlice(guiGraphics, PET_ENTRY, getX(), getY(), width, height,
+				0, vOffset, ENTRY_TEXTURE_WIDTH, ENTRY_HEIGHT, ENTRY_SLICE,
 				ENTRY_TEXTURE_WIDTH, ENTRY_HEIGHT * 2);
 
 		var font = screen.getMinecraft().font;

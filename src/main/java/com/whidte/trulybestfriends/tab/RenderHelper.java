@@ -266,6 +266,39 @@ final class RenderHelper {
 		}
 	}
 
+	/** 九宫格绘制：四角固定 slice×slice，四条边与中心按目标尺寸拉伸填充。
+	 *  <p>目标尺寸与源尺寸一致时退化成一次 blit，不做无谓的九次绘制。</p> */
+	static void blitNineSlice(GuiGraphics g, ResourceLocation tex, int x, int y, int w, int h,
+	                          int u, int v, int srcW, int srcH, int slice, int texW, int texH) {
+		if (w == srcW && h == srcH) {
+			g.blit(tex, x, y, w, h, u, v, srcW, srcH, texW, texH);
+			return;
+		}
+		int sw = srcW - slice * 2;
+		int sh = srcH - slice * 2;
+		int dw = w - slice * 2;
+		int dh = h - slice * 2;
+		if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) {
+			// 目标比两角还窄（或源本身不够切），退回整张拉伸，避免负宽高
+			g.blit(tex, x, y, w, h, u, v, srcW, srcH, texW, texH);
+			return;
+		}
+		// 四角：尺寸恒定，永不拉伸
+		g.blit(tex, x, y, slice, slice, u, v, slice, slice, texW, texH);
+		g.blit(tex, x + w - slice, y, slice, slice, u + srcW - slice, v, slice, slice, texW, texH);
+		g.blit(tex, x, y + h - slice, slice, slice, u, v + srcH - slice, slice, slice, texW, texH);
+		g.blit(tex, x + w - slice, y + h - slice, slice, slice,
+				u + srcW - slice, v + srcH - slice, slice, slice, texW, texH);
+		// 上下边：只横向拉伸
+		g.blit(tex, x + slice, y, dw, slice, u + slice, v, sw, slice, texW, texH);
+		g.blit(tex, x + slice, y + h - slice, dw, slice, u + slice, v + srcH - slice, sw, slice, texW, texH);
+		// 左右边：只纵向拉伸
+		g.blit(tex, x, y + slice, slice, dh, u, v + slice, slice, sh, texW, texH);
+		g.blit(tex, x + w - slice, y + slice, slice, dh, u + srcW - slice, v + slice, slice, sh, texW, texH);
+		// 中心：双向拉伸
+		g.blit(tex, x + slice, y + slice, dw, dh, u + slice, v + slice, sw, sh, texW, texH);
+	}
+
 	/** 使用直接批渲染在 (x, y) 处绘制一个 Component。 */
 	static void drawString(GuiGraphics g, Font font, Component text, int x, int y, int color) {
 		font.drawInBatch(text.getVisualOrderText(), x, y, color, false,

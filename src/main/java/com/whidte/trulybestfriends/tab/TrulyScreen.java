@@ -101,7 +101,6 @@ public class TrulyScreen extends Screen {
 	private double squadDragStartY;
 	private final HoverDelay emptySlotHoverDelay = new HoverDelay();
 	private EditBox searchBox;
-	private SearchModeButton searchModeButton;
 	private boolean searchMode;
 	private String speciesFilter = "";
 	private String searchQuery = "";
@@ -273,15 +272,9 @@ public class TrulyScreen extends Screen {
 		return minecraft.level != null ? minecraft.level.getGameTime() : 0L;
 	}
 
-	boolean isSelectedPetLost() {
-		CompoundTag nbt = getSelectedNbt();
-		return nbt != null && (nbt.getBoolean("Lost") || !nbt.contains("Pos") || !nbt.contains("Dimension"));
-	}
-
 	/** 数据损坏（无 Pos 或 Dimension）的宠物：单击直接删除，无需两步确认。
-	 *  与 isSelectedPetLost() 的区别：仅检查数据完整性，不包含 Lost 标志。
-	 *  NBT 的 Lost=true 仅表示实体当前未加载（可能在卸载区块中），数据本身可能完好，
-	 *  不应跳过确认。 */
+	 *  仅检查数据完整性，不包含 Lost 标志；NBT 的 Lost=true 仅表示实体当前未加载
+	 *  （可能在卸载区块中），数据本身可能完好，不应跳过确认。 */
 	boolean isSelectedPetDataCorrupted() {
 		CompoundTag nbt = getSelectedNbt();
 		return nbt != null && (!nbt.contains("Pos") || !nbt.contains("Dimension"));
@@ -326,7 +319,6 @@ public class TrulyScreen extends Screen {
 		super.init();
 		speciesFilterButton = null;
 		searchBox = null;
-		searchModeButton = null;
 		this.leftPos = (this.width - this.imageWidth) / 2;
 		this.topPos = (this.height - this.imageHeight) / 2;
 
@@ -454,11 +446,10 @@ public class TrulyScreen extends Screen {
 		this.addRenderableWidget(searchBox);
 		refreshSpeciesFilterButton();
 
-		searchModeButton = new SearchModeButton(
+		this.addRenderableWidget(new SearchModeButton(
 				this.leftPos + SEARCH_TOGGLE_OFFSET_X,
 				this.topPos + LIST_CONTROLS_OFFSET_Y,
-				this);
-		this.addRenderableWidget(searchModeButton);
+				this));
 
 		sortModeDropdown = new SortModeDropdown(
 				this.leftPos + SORT_MODE_SELECTOR_X,

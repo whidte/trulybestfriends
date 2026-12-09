@@ -48,6 +48,12 @@ public final class PetSyncTracker {
         if (playerCache != null) playerCache.remove(petUuid);
     }
 
+    /** 从所有玩家的已发送指纹缓存中移除指定宠物。 */
+    public static void forgetPetAll(UUID petUuid) {
+        if (petUuid == null) return;
+        LAST_SENT_FINGERPRINTS.values().forEach(playerCache -> playerCache.remove(petUuid));
+    }
+
     public static void clearPlayer(UUID playerUuid) {
         LAST_SENT_FINGERPRINTS.remove(playerUuid);
     }

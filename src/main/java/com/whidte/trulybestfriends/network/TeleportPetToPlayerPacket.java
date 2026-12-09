@@ -868,6 +868,16 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
         }
     }
 
+    /** 不限主人，取消所有指向指定宠物的排队召唤并释放强制加载区块。 */
+    public static void cancelPendingSummonsForPet(UUID petUuid) {
+        if (petUuid == null) return;
+        for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
+            if (pending.petUuid.equals(petUuid)) {
+                finishPendingSummon(pending);
+            }
+        }
+    }
+
     /** 取消属于某一名玩家的所有排队召唤。 */
     public static void cancelPendingSummons(UUID playerUuid) {
         for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
