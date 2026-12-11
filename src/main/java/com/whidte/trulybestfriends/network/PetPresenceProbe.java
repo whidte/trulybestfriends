@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -132,8 +133,8 @@ public final class PetPresenceProbe {
 
     /** 只有「本该在世界里」的宠物才值得探测。 */
     private static boolean shouldProbe(ServerPlayer player, UUID petUuid, CompoundTag nbt) {
-        // 已收回的宠物按设计就没有世界实体，不是「消失」。
-        if (nbt.getBoolean("Recalled")) return false;
+        // 已收回或已收回为物品的宠物按设计就没有世界实体，不是「消失」。
+        if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) return false;
         // 死亡快照也没有世界实体，等玩家复活，别当成缺失删掉。
         if (PetDeathState.isDeadSnapshot(nbt)) return false;
         if (!Config.isPresenceProbeEntity(nbt.getString("EntityType"))) return false;

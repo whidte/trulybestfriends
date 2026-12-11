@@ -6,12 +6,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.client.PetWaypointTracker;
+import com.whidte.trulybestfriends.compat.JadeCompat;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.compat.SableCompat;
 import com.whidte.trulybestfriends.compat.XaeroWaypointCompat;
 import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
@@ -22,6 +25,7 @@ import com.whidte.trulybestfriends.network.SetTeamMemberPacket;
 import com.whidte.trulybestfriends.network.TeamDataPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -41,6 +45,7 @@ import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.registries.BuiltInRegistries;
 import org.joml.Quaternionf;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
@@ -100,6 +105,8 @@ public class TrulyScreen extends Screen {
 	private double squadDragStartX;
 	private double squadDragStartY;
 	private final HoverDelay emptySlotHoverDelay = new HoverDelay();
+	private final Map<UUID, CachedGolemTooltip> golemTooltipCache = new java.util.HashMap<>();
+	private record CachedGolemTooltip(CompoundTag nbtRef, ItemStack stack) {}
 	private EditBox searchBox;
 	private boolean searchMode;
 	private String speciesFilter = "";
@@ -263,6 +270,10 @@ public class TrulyScreen extends Screen {
 		return nbt != null && nbt.getBoolean("Recalled");
 	}
 
+	boolean isSelectedPetItemForm() {
+		return ModularGolemsCompat.isItemForm(getSelectedNbt());
+	}
+
 	boolean isButtonCooldownActive(long lastClickTick) {
 		return minecraft.level == null
 				|| minecraft.level.getGameTime() - lastClickTick < BUTTON_COOLDOWN_TICKS;
@@ -310,6 +321,8 @@ public class TrulyScreen extends Screen {
 			discardPreviewEntity(entity);
 		}
 		previewEntities.clear();
+		golemTooltipCache.clear();
+		JadeCompat.clearCache();
 	}
 
 	// === 生命周期 ===
@@ -1183,6 +1196,7 @@ public class TrulyScreen extends Screen {
 			}
 		}
 		renderEmptySlotTooltip(g, mouseX, mouseY);
+		renderOccupiedSlotTooltip(g, mouseX, mouseY);
 	}
 
 	private static void renderAtDepth(GuiGraphics graphics, double depth, Runnable renderer) {
@@ -1214,6 +1228,59 @@ public class TrulyScreen extends Screen {
 			lines.add(Component.translatable("trulybestfriends.squad.slot_hint_drag").getVisualOrderText());
 			g.renderTooltip(font, lines, mouseX, mouseY);
 		}
+	}
+
+	/** 存在宠物的队伍槽位悬停提示：ModularGolems 傀儡展示物品形态提示框，其余生物展示类 Jade 样式的名称、血量与来源模组。 */
+	private void renderOccupiedSlotTooltip(GuiGraphics g, int mouseX, int mouseY) {
+		if (!squadMode || squadDragging) return;
+		int slot = squadSlotAt(mouseX, mouseY);
+		if (slot < 0) return;
+		Map<Integer, UUID> members = selectedTeamSlots();
+		UUID uuid = members != null ? members.get(slot) : null;
+		if (uuid == null) return;
+
+		CompoundTag nbt = petNbtCache.get(uuid);
+		LivingEntity previewEntity = getPreviewEntity(uuid);
+		if (ModularGolemsCompat.isGolemEntity(previewEntity)) {
+			CachedGolemTooltip cached = golemTooltipCache.get(uuid);
+			if (cached == null || cached.nbtRef() != nbt) {
+				ItemStack stack = ModularGolemsCompat.buildClientTooltipStack(previewEntity, nbt);
+				cached = new CachedGolemTooltip(nbt, stack);
+				golemTooltipCache.put(uuid, cached);
+			}
+			if (!cached.stack().isEmpty()) {
+				g.renderTooltip(font, cached.stack(), mouseX, mouseY);
+				return;
+			}
+		}
+
+		if (JadeCompat.renderEntityTooltip(g, uuid, previewEntity, nbt, mouseX, mouseY, this.width, this.height)) {
+			return;
+		}
+
+		float currentHealth = nbt != null && nbt.contains("Health")
+				? Math.max(0f, nbt.getFloat("Health"))
+				: (previewEntity != null ? Math.max(0f, previewEntity.getHealth()) : 0f);
+		float maxHealth = PetIOUtil.rawMaxHealthFrom(nbt);
+		if (maxHealth <= 0f && previewEntity != null) maxHealth = previewEntity.getMaxHealth();
+		if (maxHealth <= 0f) maxHealth = PetIOUtil.DEFAULT_MAX_HEALTH;
+
+		List<Component> lines = List.of(
+				Component.empty().append(getPetDisplayName(uuid)).withStyle(ChatFormatting.WHITE),
+				Component.literal(resolveModDisplayName(nbt, previewEntity))
+						.withStyle(ChatFormatting.BLUE, ChatFormatting.ITALIC));
+		g.renderTooltip(font, lines, Optional.of(new PetHealthTooltip(currentHealth, maxHealth)), mouseX, mouseY);
+	}
+
+	private static String resolveModDisplayName(CompoundTag nbt, LivingEntity previewEntity) {
+		ResourceLocation id = nbt != null && nbt.contains("EntityType")
+				? ResourceLocation.tryParse(nbt.getString("EntityType")) : null;
+		if (id == null && previewEntity != null) id = BuiltInRegistries.ENTITY_TYPE.getKey(previewEntity.getType());
+		String ns = id != null ? id.getNamespace() : "";
+		if (ns.isEmpty() || "minecraft".equals(ns)) return "Minecraft";
+		return ModList.get().getModContainerById(ns)
+				.map(container -> container.getModInfo().getDisplayName())
+				.orElse(ns);
 	}
 
 	private void renderSquadGrid(GuiGraphics g, int mouseX, int mouseY) {
@@ -1476,18 +1543,22 @@ public class TrulyScreen extends Screen {
 		int y = (int) Math.round(pos.getDouble(1));
 		int z = (int) Math.round(pos.getDouble(2));
 		String dimKey = nbt.contains("Dimension") ? nbt.getString("Dimension") : "";
+		boolean isItemForm = ModularGolemsCompat.isItemForm(nbt);
 		boolean isRecalled = nbt.getBoolean("Recalled");
+		boolean hideCoords = isItemForm || isRecalled;
 		int infoRight = this.leftPos + this.imageWidth - 4;
 		int maxTextWidth = infoRight - lx;
 
-		// 第 1 行 (ly)：世界名称，对已收回的宠物显示 "已收回"
-		if (isRecalled) {
+		// 第 1 行 (ly)：世界名称，对已收回或收回为物品的宠物显示对应状态
+		if (hideCoords) {
 			coordsHovered = false;
 			waypointHovered = false;
 			tpDimKey = null;
 			tpSubLevelId = null;
 			drawClippedScrollingString(g,
-					Component.translatable("trulybestfriends.coords.recalled"),
+					Component.translatable(isItemForm
+							? "trulybestfriends.coords.recalled_as_item"
+							: "trulybestfriends.coords.recalled"),
 					lx, ly, maxTextWidth, 0xAA5555);
 		} else {
 			Component dimText;
@@ -1506,12 +1577,12 @@ public class TrulyScreen extends Screen {
 			// 警告占用了第二行：必须清掉悬停态，否则上一帧残留的 true 会让点击仍然生效。
 			coordsHovered = false;
 			waypointHovered = false;
-			int warnColor = isRecalled ? 0xFFFF55 : 0xFF5555;
+			int warnColor = hideCoords ? 0xFFFF55 : 0xFF5555;
 			drawClippedScrollingString(g, warningText, lx, ly + 10, maxTextWidth, warnColor);
 			return;
 		}
 
-		if (isRecalled) return;
+		if (hideCoords) return;
 
 		String coordStr = x + " " + y + " " + z;
 		boolean canTp = !dimKey.isEmpty() && minecraft.player != null && minecraft.player.isCreative();

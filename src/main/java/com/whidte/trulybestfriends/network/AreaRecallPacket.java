@@ -1,5 +1,6 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -94,6 +95,7 @@ public class AreaRecallPacket implements CustomPacketPayload {
                             // 丢弃前强制下骑，以避免残留的乘客引用
                             living.ejectPassengers();
                             living.stopRiding();
+                            ModularGolemsCompat.prepareForDiscard(living, player);
                             Component petName = living.getDisplayName();
                             if (RecallPetPacket.savePetToDisk(player.getUUID(), living, level)) {
                                 living.discard();
@@ -111,8 +113,8 @@ public class AreaRecallPacket implements CustomPacketPayload {
 
                     // 跳过已死亡的宠物
                     if (PetDeathState.isDeadSnapshot(nbt)) continue;
-                    // 跳过已收回的宠物
-                    if (nbt.getBoolean("Recalled")) continue;
+                    // 跳过已收回的宠物或已收回为物品的傀儡
+                    if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) continue;
 
                     // 实体不在世界中：检查肩上
                     CompoundTag shoulderNbt = PetIOUtil.getShoulderEntity(player, petUuid);
@@ -182,10 +184,10 @@ public class AreaRecallPacket implements CustomPacketPayload {
     }
 
     /** 本次被收回的一只宠物：显示名 + UUID（UUID 用于生成点击命令）。 */
-    record RecalledPet(UUID uuid, Component name) {}
+    public record RecalledPet(UUID uuid, Component name) {}
 
     /** 合并成「<名>、<名>… 已被收回」的单条系统消息；每个名字都可左键点击。 */
-    static Component recallMessage(List<RecalledPet> recalled) {
+    public static Component recallMessage(List<RecalledPet> recalled) {
         var merged = Component.empty();
         for (int i = 0; i < recalled.size(); i++) {
             if (i > 0) merged.append(Component.literal("、"));

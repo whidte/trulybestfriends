@@ -4,6 +4,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.client.PetWaypointTracker;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -59,7 +60,8 @@ class ActionButton extends AbstractWidget {
 					.setStyle(Style.EMPTY.withColor(ChatFormatting.GRAY));
 		}
 		boolean recalled = screen.isSelectedPetRecalled();
-		if (recalled) {
+		boolean itemForm = screen.isSelectedPetItemForm();
+		if (recalled || itemForm) {
 			return Component.translatable(screen.canSwapToSelectedPet()
 					? "trulybestfriends.ride_swap.label"
 					: "trulybestfriends.action.summon");
@@ -79,6 +81,7 @@ class ActionButton extends AbstractWidget {
 
 		boolean shiftHeld = Screen.hasShiftDown();
 		boolean dead = screen.isSelectedPetDead();
+		boolean itemForm = screen.isSelectedPetItemForm();
 		boolean recalled = screen.isSelectedPetRecalled();
 		this.active = shiftHeld || !dead;
 
@@ -94,7 +97,7 @@ class ActionButton extends AbstractWidget {
 		ResourceLocation icon;
 		if (shiftHeld) {
 			icon = ICON_AREA_RECALL;
-		} else if (recalled) {
+		} else if (recalled || itemForm) {
 			icon = ICON_SUMMON;
 		} else {
 			icon = ICON_RECALL;
@@ -132,8 +135,9 @@ class ActionButton extends AbstractWidget {
 		UUID uuid = screen.getSelectedUuid();
 		CompoundTag nbt = screen.getSelectedNbt();
 		boolean currentlyRecalled = nbt != null && nbt.getBoolean("Recalled");
+		boolean currentlyItemForm = ModularGolemsCompat.isItemForm(nbt);
 
-		if (!currentlyRecalled && nbt != null && Config.recallRange >= 0
+		if (!currentlyRecalled && !currentlyItemForm && nbt != null && Config.recallRange >= 0
 				&& !screen.isPetOnShoulder(uuid) && isOutOfRange(nbt)) {
 			return;
 		}
@@ -144,7 +148,7 @@ class ActionButton extends AbstractWidget {
 		PetWaypointTracker.dismiss(uuid);
 		PacketDistributor.sendToServer(new RecallPetPacket(uuid));
 
-		if (nbt != null) {
+		if (nbt != null && !currentlyItemForm) {
 			if (currentlyRecalled) {
 				nbt.remove("Recalled");
 			} else {

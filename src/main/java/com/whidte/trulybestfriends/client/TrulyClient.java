@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
+import com.whidte.trulybestfriends.tab.PetHealthTooltip;
 import com.whidte.trulybestfriends.tab.SummonWheelData;
 import com.whidte.trulybestfriends.tab.TrulyScreen;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -15,6 +16,7 @@ import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
+import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
@@ -35,6 +37,7 @@ public final class TrulyClient {
         modEventBus.addListener(TrulyClient::onClientSetup);
         modEventBus.addListener(TrulyClient::onRegisterKeyMappings);
         modEventBus.addListener(TrulyClient::onRegisterParticleProviders);
+        modEventBus.addListener(TrulyClient::onRegisterClientTooltipComponents);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, TrulyClient::onKeyInput);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onClientTick);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onMovementInputUpdate);
@@ -76,6 +79,10 @@ public final class TrulyClient {
         event.register(OPEN_TAB_KEY);
         event.register(SummonKeyHandler.SUMMON_KEY);
         event.register(AreaRecallKeyHandler.AREA_RECALL_KEY);
+    }
+
+    private static void onRegisterClientTooltipComponents(RegisterClientTooltipComponentFactoriesEvent event) {
+        event.register(PetHealthTooltip.class, PetHealthTooltip.Client::new);
     }
 
     /**

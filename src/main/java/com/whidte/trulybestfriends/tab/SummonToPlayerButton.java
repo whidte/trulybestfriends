@@ -5,6 +5,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
@@ -43,11 +44,12 @@ class SummonToPlayerButton extends AbstractWidget {
         this.screen = screen;
     }
 
-    /** 白名单中的实体类型无法通过本模组复活。 */
+    /** 白名单中的实体类型无法通过本模组复活（携带回收升级死亡的傀儡例外）。 */
     private boolean isPetNotRevivable() {
         CompoundTag nbt = screen.getSelectedNbt();
         return nbt != null && nbt.contains("EntityType")
-                && Config.isNoReviveEntity(nbt.getString("EntityType"));
+                && Config.isNoReviveEntity(nbt.getString("EntityType"))
+                && !ModularGolemsCompat.isRecycleRevivable(nbt);
     }
 
     private boolean isPetOnShoulder() {
@@ -93,6 +95,7 @@ class SummonToPlayerButton extends AbstractWidget {
         boolean dead = screen.isSelectedPetDead();
         boolean onShoulder = isPetOnShoulder();
         boolean recalled = screen.isSelectedPetRecalled();
+        boolean itemForm = screen.isSelectedPetItemForm();
         boolean cooldown = screen.isButtonCooldownActive(lastClickTick);
         boolean recallCooldown = isRecallCooldownActive();
         boolean hasItems = hasReviveItems();
@@ -104,7 +107,7 @@ class SummonToPlayerButton extends AbstractWidget {
             this.active = false;
         } else if (dead) {
             this.active = hasItems && !cooldown && !reviveCooldown;
-        } else if (recalled) {
+        } else if (recalled || itemForm) {
             this.active = !recallCooldown;
         } else {
             this.active = !onShoulder && !cooldown;
@@ -133,7 +136,7 @@ class SummonToPlayerButton extends AbstractWidget {
             color = COLOR_DISABLED;
         } else if (dead) {
             color = !hasItems || cooldown || reviveCooldown ? COLOR_DISABLED : COLOR_REVIVE_OK;
-        } else if (recalled && recallCooldown) {
+        } else if ((recalled || itemForm) && recallCooldown) {
             color = COLOR_DISABLED;
         } else if (onShoulder || cooldown) {
             color = COLOR_DISABLED;
@@ -180,19 +183,22 @@ class SummonToPlayerButton extends AbstractWidget {
             return;
         }
 
-        // 已收回的宠物：通过 RecallPetPacket 释放（与 ActionButton 相同），
+        // 已收回或已收回为物品的宠物：通过 RecallPetPacket / ReleaseRecalledPetPacket 释放，
         // 受 Config.recallCooldownMs 约束
-        if (screen.isSelectedPetRecalled()) {
+        boolean recalled = screen.isSelectedPetRecalled();
+        if (recalled || screen.isSelectedPetItemForm()) {
             if (isRecallCooldownActive()) return;
             long now = System.currentTimeMillis();
             java.util.UUID uuid = screen.getSelectedUuid();
             if (uuid != null) {
                 screen.cooldowns.put(uuid, now);
             }
-            // 乐观更新：清除 Recalled 标记
-            CompoundTag nbt = screen.getSelectedNbt();
-            if (nbt != null) {
-                nbt.remove("Recalled");
+            // 乐观更新：仅在磁盘存储状态时清除 Recalled 标记
+            if (recalled) {
+                CompoundTag nbt = screen.getSelectedNbt();
+                if (nbt != null) {
+                    nbt.remove("Recalled");
+                }
             }
             // 召唤放出后宠物落在玩家身边，旧位置的临时点作废。
             PetWaypointTracker.dismiss(screen.getSelectedUuid());

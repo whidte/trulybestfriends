@@ -1,5 +1,6 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import net.minecraft.nbt.CompoundTag;
 
 /** 宠物在其正常死亡生命周期之前被拦截时的持久化状态。 */
@@ -54,6 +55,9 @@ public final class PetDeathState {
      */
     public static boolean shouldReleaseBeforeUntracking(CompoundTag nbt, boolean deleteStoredPetsDirectly,
                                                         boolean noReviveEntity) {
+        if (nbt != null && ModularGolemsCompat.isItemForm(nbt)) {
+            return false;
+        }
         if (nbt != null && isDeadSnapshot(nbt) && noReviveEntity) {
             return false;
         }

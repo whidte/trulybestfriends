@@ -1,5 +1,6 @@
 package com.whidte.trulybestfriends.tab;
 
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.SyncPetDataPacket;
 import com.whidte.trulybestfriends.network.TeamDataPacket;
@@ -65,7 +66,7 @@ public final class SummonWheelData {
     static boolean isSummonable(UUID uuid) {
         CompoundTag nbt = PETS.get(uuid);
         if (nbt == null || nbt.contains("Health") && nbt.getFloat("Health") <= 0.0F) return false;
-        if (nbt.getBoolean("Recalled")) return true;
+        if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) return true;
         // “丢失”仅表示实体当前未加载——它可能位于未加载的区块中，
         // 服务端可以强制加载并召唤它，就像宠物界面的召唤按钮那样。
         // 因此只保留数据完整性检查。

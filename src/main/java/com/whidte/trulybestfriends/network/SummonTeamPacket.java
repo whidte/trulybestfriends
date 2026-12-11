@@ -1,5 +1,6 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -54,10 +55,12 @@ public class SummonTeamPacket implements CustomPacketPayload {
                     if (!nbtFile.exists()) continue;
                     CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
                     if (PetDeathState.isDeadSnapshot(nbt)) continue;
+                    boolean itemForm = ModularGolemsCompat.isItemForm(nbt);
+                    boolean recalled = nbt.getBoolean("Recalled");
                     // 不设 "Lost" 过滤：未加载的成员仍可通过
                     // TeleportPetToPlayerPacket 的强制加载路径被召唤。
-                    if (!nbt.contains("Pos") || !nbt.contains("Dimension")) continue;
-                    if (nbt.getBoolean("Recalled")) {
+                    if (!recalled && !itemForm && (!nbt.contains("Pos") || !nbt.contains("Dimension"))) continue;
+                    if (recalled || itemForm) {
                         RecallPetPacket.handleWithoutRideSwap(uuid, context);
                     } else {
                         TeleportPetToPlayerPacket.handleWithoutRideSwap(uuid, context);

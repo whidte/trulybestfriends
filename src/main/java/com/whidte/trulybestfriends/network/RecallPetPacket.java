@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -76,6 +77,7 @@ public class RecallPetPacket implements CustomPacketPayload {
                     // 否则保存的 NBT / 乘客引用会过期。
                     living.ejectPassengers();
                     living.stopRiding();
+                    ModularGolemsCompat.prepareForDiscard(living, player);
                     if (savePetToDisk(player.getUUID(), living, playerLevel)) {
                         living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
                         living.discard();
@@ -108,6 +110,11 @@ public class RecallPetPacket implements CustomPacketPayload {
                 nbt = NbtFileIO.readCompressed(nbtFile);
             } catch (IOException e) {
                 trulybestfriends.LOGGER.error("Failed to read pet NBT for recall: {}", e.getMessage());
+                return;
+            }
+
+            if (ModularGolemsCompat.handleItemFormSummon(
+                    player, packet.petUuid, nbt, nbtFile, playerLevel, false)) {
                 return;
             }
 
@@ -150,6 +157,7 @@ public class RecallPetPacket implements CustomPacketPayload {
 
                 living.ejectPassengers();
                 living.stopRiding();
+                ModularGolemsCompat.prepareForDiscard(living, player);
                 if (savePetToDisk(player.getUUID(), living, petLevel)) {
                     living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
                     living.discard();
@@ -276,7 +284,7 @@ public class RecallPetPacket implements CustomPacketPayload {
             return false;
         }
 
-        if (!nbt.getBoolean("Recalled")) return true;
+        if (!nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) return true;
 
         CompoundTag recalledSnapshot = nbt.copy();
         try {

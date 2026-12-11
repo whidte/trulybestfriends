@@ -2,10 +2,15 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.whidte.trulybestfriends.mixin",
+  "plugin": "com.whidte.trulybestfriends.mixin.TbfMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "EntityMixin",
-    "LivingEntityMixin"
+    "LivingEntityMixin",
+    "compat.ModularGolemsAbstractGolemMixin",
+    "compat.ModularGolemsRecycleDescMixin",
+    "compat.ModularGolemsRetrievalWandMixin",
+    "compat.ModularGolemsTransportMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -1,5 +1,6 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -51,7 +52,7 @@ public class SummonPetPacket implements CustomPacketPayload {
                 // 无条件委托给宠物界面召唤按钮的路径：
                 // TeleportPetToPlayerPacket 会自行处理已加载实体、跨维度
                 // 查找、未加载区块的强制加载以及骑乘交换。
-                if (nbt.getBoolean("Recalled")) {
+                if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) {
                     RecallPetPacket.handle(new RecallPetPacket(packet.petUuid), context);
                 } else {
                     TeleportPetToPlayerPacket.handle(new TeleportPetToPlayerPacket(packet.petUuid), context);
