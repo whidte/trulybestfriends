@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils;
 import com.whidte.trulybestfriends.client.ClientPacketHandlers;
 import com.whidte.trulybestfriends.compat.FtbTeamsCompat;
 import com.whidte.trulybestfriends.compat.MaidSpellCompat;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.DeletePetDataPacket;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
@@ -405,6 +406,9 @@ public class trulybestfriends {
             if (ownerUUID != null && entity instanceof LivingEntity living) {
                 PetHealingManager.onEntityLoaded(living, ownerUUID);
             }
+            if (ownerUUID != null) {
+                ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
+            }
             return;
         }
         if (ownerUUID != null) {
@@ -418,6 +422,7 @@ public class trulybestfriends {
                     healingSnapshotPersisted = PetHealingManager.onEntityLoaded(living, ownerUUID);
                 }
                 if (!healingSnapshotPersisted) savePetData(ownerUUID, entity, level);
+                ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
             }
         }
     }
@@ -506,6 +511,7 @@ public class trulybestfriends {
         forcedTrackingOwners.clear();
         PetSnapshotOwners.clear();
         FtbTeamsCompat.clear();
+        ModularGolemsCompat.clearCaches();
         reportedEntityNbtSaveFailures.clear();
         petIndexLoaded = false;
     }
@@ -519,6 +525,7 @@ public class trulybestfriends {
             PetPresenceProbe.tick(event.getServer());
             ReviveProtection.tick(event.getServer());
             PetHealingManager.tick(event.getServer());
+            ModularGolemsCompat.tickRecalledGolems(event.getServer());
 
             if (Config.performanceMode) {
                 syncTickCounter = 0;
@@ -630,7 +637,46 @@ public class trulybestfriends {
         sendStoredDeathMessage(entity, owner, level, directDeathSource);
         entity.ejectPassengers();
         entity.stopRiding();
+        ModularGolemsCompat.prepareForDiscard(entity, null);
         entity.discard();
+        return true;
+    }
+
+    /**
+     * ModularGolems 回收升级死亡时调用：无视玩家是否在线或跨维度，
+     * 绕过 noReviveWhitelist 直接封存至 TBF 收容空间并允许在标签页中复活。
+     */
+    public static boolean tryStoreRecycledGolem(LivingEntity entity, UUID ownerUUID, ServerLevel level) {
+        if (INSTANCE == null || entity.level().isClientSide() || ownerUUID == null) return false;
+        if (!isKnownPlayer(level.getServer(), ownerUUID)) return false;
+
+        UUID petUuid = entity.getUUID();
+        if (!petIndexLoaded) loadPetIndex(level);
+        if (!trackedPetUUIDs.contains(petUuid)) {
+            if (Config.performanceMode) return false;
+            if (isPetUUIDBlacklisted(level, petUuid)) return false;
+            ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+            if (entityType != null && Config.isAutoRegisterBlacklisted(entityType.toString())) return false;
+            if (INSTANCE.countOwnerPets(level, ownerUUID) >= Config.maxPets) return false;
+            INSTANCE.updatePetIndex(entity, ownerUUID);
+        }
+
+        ReviveProtection.remove(petUuid);
+        PetHealingManager.clear(petUuid);
+
+        if (!INSTANCE.savePetData(ownerUUID, entity, level, true, true) || !flushPendingPetSave(petUuid)) {
+            pendingPetSaves.remove(petUuid);
+            LOGGER.error("Failed to store recycled golem {} into TBF space", petUuid);
+            return false;
+        }
+
+        petDeathTimes.put(petUuid, System.currentTimeMillis());
+        removePendingRemovals(ownerUUID, petUuid);
+        updatePetRecalledState(level, petUuid, false);
+        sendStoredDeathMessage(entity, ownerUUID, level, null);
+
+        ServerPlayer onlineOwner = level.getServer().getPlayerList().getPlayer(ownerUUID);
+        if (onlineOwner != null) RequestPetDataPacket.syncStoredPetToPlayer(onlineOwner, petUuid);
         return true;
     }
 
@@ -665,6 +711,7 @@ public class trulybestfriends {
         petDeathTimes.remove(petUuid);
         petStateSignatures.remove(petUuid);
         noForeignOwnerFileUntil.remove(petUuid);
+        ModularGolemsCompat.invalidateCache(petUuid);
         reportedEntityNbtSaveFailures.removeIf(failure -> petUuid.equals(failure.entityUUID()));
     }
 
@@ -684,10 +731,15 @@ public class trulybestfriends {
     }
 
     private boolean savePetData(UUID ownerUUID, Entity pet, ServerLevel level) {
-        return savePetData(ownerUUID, pet, level, false);
+        return savePetData(ownerUUID, pet, level, false, false);
     }
 
     private boolean savePetData(UUID ownerUUID, Entity pet, ServerLevel level, boolean storedDead) {
+        return savePetData(ownerUUID, pet, level, storedDead, false);
+    }
+
+    private boolean savePetData(UUID ownerUUID, Entity pet, ServerLevel level, boolean storedDead,
+                                boolean recycleRevivable) {
         if (!isKnownPlayer(level.getServer(), ownerUUID)) {
             LOGGER.warn("Skipping pet save: owner UUID {} is not a known player", ownerUUID);
             return false;
@@ -711,6 +763,7 @@ public class trulybestfriends {
         try {
             nbt = PetEntitySnapshot.capture(pet, ownerUUID, level);
             if (storedDead) PetDeathState.markStoredDead(nbt);
+            if (recycleRevivable) nbt.putBoolean(ModularGolemsCompat.RECYCLE_REVIVABLE_TAG, true);
         } catch (RuntimeException e) {
             LOGGER.error("Failed to capture pet snapshot for {}: {}", pet.getUUID(), e.getMessage(), e);
             return false;
@@ -1662,6 +1715,7 @@ public class trulybestfriends {
                 LOGGER.error("Keeping recalled pet {} loaded because its final snapshot could not be persisted", petUUID);
                 return false;
             }
+            ModularGolemsCompat.prepareForDiscard(entity, null);
             entity.discard();
             pendingRemoval.ifPresent(trulybestfriends::removePendingRemoval);
             return true;
@@ -1755,6 +1809,7 @@ public class trulybestfriends {
             removePendingRemovals(ownerUUID, petUUID);
             entity.ejectPassengers();
             entity.stopRiding();
+            ModularGolemsCompat.prepareForDiscard(entity, null);
             entity.discard();
             LOGGER.info("Discarded loaded copy of stored-dead pet {}", petUUID);
             return true;
@@ -1951,6 +2006,7 @@ public class trulybestfriends {
         pet.ejectPassengers();
         pet.stopRiding();
         if (!RecallPetPacket.savePetToDisk(owner.getUUID(), pet, level)) return false;
+        ModularGolemsCompat.prepareForDiscard(pet, owner);
         pet.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
         pet.discard();
         return true;

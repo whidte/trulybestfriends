@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
+import com.whidte.trulybestfriends.tab.PetHealthTooltip;
 import com.whidte.trulybestfriends.tab.SummonWheelData;
 import com.whidte.trulybestfriends.tab.TrulyScreen;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -11,6 +12,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.MovementInputUpdateEvent;
+import net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RegisterParticleProvidersEvent;
 import net.minecraftforge.client.event.RenderGuiEvent;
@@ -63,6 +65,11 @@ public final class ClientEvents {
         event.register(OPEN_TAB_KEY);
         event.register(SummonKeyHandler.SUMMON_KEY);
         event.register(AreaRecallKeyHandler.AREA_RECALL_KEY);
+    }
+
+    @SubscribeEvent
+    public static void onRegisterClientTooltipComponents(RegisterClientTooltipComponentFactoriesEvent event) {
+        event.register(PetHealthTooltip.class, PetHealthTooltip.Client::new);
     }
 
     /** 短命末影人粒子只在客户端本地生成，注册提供者即可。 */

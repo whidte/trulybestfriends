@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -108,9 +109,13 @@ public class TeleportPetToPlayerPacket {
                 return;
             }
 
-            // 过滤：已收回或已死亡的宠物不应被召唤
+            // 过滤：已收回或已死亡的宠物不应被传送；已收回为物品的傀儡从携带容器释放，找不到则转为丢失
             if (nbt.getBoolean("Recalled")) {
                 PetWarningPacket.send(player, 0, packet.petUuid); // 已收回
+                return;
+            }
+            if (ModularGolemsCompat.handleItemFormSummon(
+                    player, packet.petUuid, nbt, nbtFile, playerLevel, true)) {
                 return;
             }
             if (PetDeathState.isDeadSnapshot(nbt)) {
@@ -146,6 +151,7 @@ public class TeleportPetToPlayerPacket {
                     CompoundTag freshSnapshot = NbtFileIO.readCompressed(nbtFile);
                     if (summonFromDisk(freshSnapshot, packet.petUuid, player, playerLevel,
                             ownerHintFor(nbtFile, player))) {
+                        ModularGolemsCompat.prepareForDiscard(living, player);
                         living.discard();
                     } else {
                         PetWarningPacket.send(player, 1, packet.petUuid);
@@ -169,6 +175,11 @@ public class TeleportPetToPlayerPacket {
                 // 如果区块已加载但未找到该实体，
                 // 说明它确实不存在——不要浪费待处理队列中的时间。
                 if (petLevel.hasChunk(cx, cz)) {
+                    if (ModularGolemsCompat.isGolemSnapshot(nbt)
+                            && ModularGolemsCompat.trySummonItemFormGolem(
+                                    player, packet.petUuid, nbt, nbtFile, playerLevel)) {
+                        return;
+                    }
                     PetWarningPacket.send(player, 1, packet.petUuid);
                     return;
                 }
@@ -193,6 +204,11 @@ public class TeleportPetToPlayerPacket {
                 pendingSummons.add(new PendingSummon(
                         packet.petUuid, player.getUUID(), cx, cz, petLevel, rideSwapMountUuid));
             } else {
+                if (ModularGolemsCompat.isGolemSnapshot(nbt)
+                        && ModularGolemsCompat.trySummonItemFormGolem(
+                                player, packet.petUuid, nbt, nbtFile, playerLevel)) {
+                    return;
+                }
                 PetWarningPacket.send(player, 1, packet.petUuid);
             }
         });
@@ -294,9 +310,11 @@ public class TeleportPetToPlayerPacket {
                     currentMount.getXRot(), ownerHintFor(nbtFile, player));
             if (restored == null) return RideSwapResult.FAILED;
             if (finishRideSwap(player, currentMount, restored)) {
+                ModularGolemsCompat.prepareForDiscard(originalTarget, player);
                 originalTarget.discard();
                 return RideSwapResult.SUCCESS;
             }
+            ModularGolemsCompat.prepareForDiscard(restored, player);
             restored.discard();
             restoreRideSwapTargetSnapshot(nbtFile, snapshot, originalTarget.getUUID(), targetLevel);
             return RideSwapResult.FAILED;
@@ -333,6 +351,7 @@ public class TeleportPetToPlayerPacket {
         }
         currentMount.ejectPassengers();
         currentMount.stopRiding();
+        ModularGolemsCompat.prepareForDiscard(currentMount, player);
         currentMount.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
         currentMount.discard();
         target.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
@@ -365,7 +384,10 @@ public class TeleportPetToPlayerPacket {
         Entity restored = summonFromDiskAt(releasedNbt, petUuid, player, level,
                 currentMount.position(), currentMount.getYRot(), currentMount.getXRot(), ownerHint);
         if (restored != null && finishRideSwap(player, currentMount, restored)) return true;
-        if (restored != null) restored.discard();
+        if (restored != null) {
+            ModularGolemsCompat.prepareForDiscard(restored, player);
+            restored.discard();
+        }
         try {
             PetIOUtil.writePetState(nbtFile, recalledNbt, level, petUuid);
         } catch (IOException rollbackError) {
@@ -397,6 +419,9 @@ public class TeleportPetToPlayerPacket {
 
     static boolean summonFromDisk(CompoundTag nbt, UUID petUuid, ServerPlayer player, ServerLevel level,
                                   UUID ownerHint) {
+        if (ModularGolemsCompat.trySummonRecalledGolemFromSnapshot(nbt, petUuid, player, level, ownerHint)) {
+            return true;
+        }
         CompoundTag summonNbt = prepareSummonSnapshot(nbt);
         Entity entity = PetEntitySnapshot.restore(summonNbt, petUuid, level, ownerHint);
         if (entity == null) return false;
@@ -638,6 +663,7 @@ public class TeleportPetToPlayerPacket {
             // 区块已加载——丢弃原实体并在玩家处召唤
             if (RecallPetPacket.savePetToDisk(player.getUUID(), living, pending.petLevel, false)
                     && completeSummon(player, pending.petUuid)) {
+                ModularGolemsCompat.prepareForDiscard(living, player);
                 living.discard();
                 finishPendingSummon(pending);
             } else {
@@ -679,6 +705,7 @@ public class TeleportPetToPlayerPacket {
             return false;
         }
 
+        ModularGolemsCompat.prepareForDiscard(original, player);
         original.discard();
         UUID ownerHint = ownerHintFor(nbtFile, player);
         if (summonFromDisk(snapshot, petUuid, player, level, ownerHint)) return true;

@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.trulybestfriends;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.TbfOwnerTag;
 import net.minecraft.nbt.CompoundTag;
@@ -18,6 +19,7 @@ import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -99,8 +101,10 @@ public class RequestPetDataPacket {
                                 CompoundTag replyNbt = toClientNbt(storedNbt);
                                 // 存储时已死亡的宠物有意不设世界实体。
                                 // 只有未加载的存活宠物才被视为丢失。
-                                replyNbt.putBoolean("Lost",
-                                        shouldMarkLost(storedNbt, isPetLoaded(player, uuid)));
+                                boolean petLoaded = isPetLoaded(player, uuid);
+                                replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, petLoaded));
+                                replyNbt.putBoolean(ModularGolemsCompat.ITEM_FORM_TAG,
+                                        !petLoaded && ModularGolemsCompat.isItemForm(storedNbt));
                                 // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
                                 trulybestfriends.injectDeathTimeIntoNbt(uuid, replyNbt);
                                 PetHealingManager.decorateClientNbt(
@@ -135,19 +139,9 @@ public class RequestPetDataPacket {
                 }
 
                 try {
-                    CompoundTag storedNbt = NbtFileIO.readCompressed(nbtFile);
-                    CompoundTag liveNbt = getLoadedPetNbt(player, packet.petUuid, storedNbt);
-                    CompoundTag replyNbt = liveNbt != null ? liveNbt : toClientNbt(storedNbt);
-                    // 显式写入 false 可清除客户端过期状态，因为更新会合并键。
-                    replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, liveNbt != null));
-                    // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
-                    trulybestfriends.injectDeathTimeIntoNbt(packet.petUuid, replyNbt);
-                    PetHealingManager.decorateClientNbt(
-                            player.server, player.getUUID(), packet.petUuid, storedNbt, replyNbt);
-                    decorateRideableState(player, packet.petUuid, replyNbt);
+                    CompoundTag replyNbt = createUpdateNbt(player, packet.petUuid, NbtFileIO.readCompressed(nbtFile));
                     if (PetSyncTracker.shouldSendUpdate(player.getUUID(), packet.petUuid, replyNbt)) {
-                        SyncPetDataPacket reply = SyncPetDataPacket.update(packet.petUuid, replyNbt);
-                        SyncPetDataPacket.sendToPlayer(player, reply);
+                        SyncPetDataPacket.sendToPlayer(player, SyncPetDataPacket.update(packet.petUuid, replyNbt));
                     }
                 } catch (Exception e) {
                     trulybestfriends.LOGGER.error("Failed to read pet file for {}: {}", packet.petUuid, e.getMessage());
@@ -181,10 +175,12 @@ public class RequestPetDataPacket {
         return null;
     }
 
-    static CompoundTag createUpdateNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
+    public static CompoundTag createUpdateNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
         CompoundTag liveNbt = getLoadedPetNbt(player, petUuid, storedNbt);
         CompoundTag replyNbt = liveNbt != null ? liveNbt : toClientNbt(storedNbt);
         replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, liveNbt != null));
+        replyNbt.putBoolean(ModularGolemsCompat.ITEM_FORM_TAG,
+                liveNbt == null && ModularGolemsCompat.isItemForm(storedNbt));
         trulybestfriends.injectDeathTimeIntoNbt(petUuid, replyNbt);
         PetHealingManager.decorateClientNbt(
                 player.server, player.getUUID(), petUuid, storedNbt, replyNbt);
@@ -192,12 +188,24 @@ public class RequestPetDataPacket {
         return replyNbt;
     }
 
+    public static void syncStoredPetToPlayer(ServerPlayer player, UUID petUuid) {
+        File file = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile();
+        if (!file.exists()) return;
+        try {
+            CompoundTag reply = createUpdateNbt(player, petUuid, NbtFileIO.readCompressed(file));
+            if (PetSyncTracker.shouldSendUpdate(player.getUUID(), petUuid, reply)) {
+                SyncPetDataPacket.sendToPlayer(player, SyncPetDataPacket.update(petUuid, reply));
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
     private static void decorateRideableState(ServerPlayer player, UUID petUuid, CompoundTag nbt) {
         nbt.putBoolean("Rideable", trulybestfriends.isPetRideable(player.serverLevel(), petUuid));
     }
 
     static boolean shouldMarkLost(CompoundTag storedNbt, boolean loaded) {
-        return !loaded && !PetDeathState.isDeadSnapshot(storedNbt);
+        return !loaded && !PetDeathState.isDeadSnapshot(storedNbt) && !ModularGolemsCompat.isItemForm(storedNbt);
     }
 
     /** 检查某个宠物实体当前是否已加载且归属于该玩家

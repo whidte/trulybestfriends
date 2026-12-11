@@ -93,16 +93,8 @@ public final class PetIOUtil {
 		return nbt != null && nbt.contains("Health") ? Math.max(0.0F, nbt.getFloat("Health")) : 0.0F;
 	}
 
-	/**
-	 * 读取宠物快照的最大生命值。
-	 *
-	 * <p>优先使用顶层 MaxHealth（由快照捕获时从 getAttributeValue 写入）。
-	 * 该键缺失或为零时才回退扫描原版 Attributes 列表——因为 Attributes.Base
-	 * 记录的是未驯服时的基础值（例如已驯服的狼为 20 而非 40），
-	 * 只应作为最后手段。两者都拿不到时返回 {@link #DEFAULT_MAX_HEALTH}。</p>
-	 */
-	public static float maxHealthFrom(CompoundTag nbt) {
-		if (nbt == null) return DEFAULT_MAX_HEALTH;
+	public static float rawMaxHealthFrom(CompoundTag nbt) {
+		if (nbt == null) return 0.0F;
 		float maxHealth = nbt.contains("MaxHealth") ? nbt.getFloat("MaxHealth") : 0.0F;
 		if (maxHealth <= 0.0F && nbt.contains("Attributes")) {
 			for (Tag raw : nbt.getList("Attributes", Tag.TAG_COMPOUND)) {
@@ -114,6 +106,19 @@ public final class PetIOUtil {
 				}
 			}
 		}
+		return maxHealth;
+	}
+
+	/**
+	 * 读取宠物快照的最大生命值。
+	 *
+	 * <p>优先使用顶层 MaxHealth（由快照捕获时从 getAttributeValue 写入）。
+	 * 该键缺失或为零时才回退扫描原版 Attributes 列表——因为 Attributes.Base
+	 * 记录的是未驯服时的基础值（例如已驯服的狼为 20 而非 40），
+	 * 只应作为最后手段。两者都拿不到时返回 {@link #DEFAULT_MAX_HEALTH}。</p>
+	 */
+	public static float maxHealthFrom(CompoundTag nbt) {
+		float maxHealth = rawMaxHealthFrom(nbt);
 		return maxHealth > 0.0F ? maxHealth : DEFAULT_MAX_HEALTH;
 	}
 

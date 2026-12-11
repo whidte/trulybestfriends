@@ -25,6 +25,8 @@
   "trulybestfriends.action.cooldown": "%s秒后可再次操作",
   "trulybestfriends.location.unknown": "未知位面",
   "trulybestfriends.coords.recalled": "已收回",
+  "trulybestfriends.coords.recalled_as_item": "已收回为物品",
+  "trulybestfriends.compat.modulargolems.recycle.desc": "傀儡死亡时自动跨维度回收至永恒伙伴收容空间（主人离线同样生效），可在宠物标签页中复活。",
   "trulybestfriends.teleport.hint": "点击传送到此处",
   "trulybestfriends.waypoint.hint": "点击创建临时路径点",
   "trulybestfriends.waypoint.failed": "创建路径点失败（Xaero 版本不兼容）",

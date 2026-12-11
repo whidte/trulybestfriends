@@ -25,6 +25,8 @@
   "trulybestfriends.action.cooldown": "%ss cooldown",
   "trulybestfriends.location.unknown": "Unknown",
   "trulybestfriends.coords.recalled": "Recalled",
+  "trulybestfriends.coords.recalled_as_item": "Recalled as Item",
+  "trulybestfriends.compat.modulargolems.recycle.desc": "Automatically recalls the golem into Truly Best Friends storage across all dimensions upon death (even while offline), allowing revival in the Pet Tab.",
   "trulybestfriends.teleport.hint": "Click to teleport",
   "trulybestfriends.waypoint.hint": "Click to create a temporary waypoint",
   "trulybestfriends.waypoint.failed": "Could not create the waypoint (incompatible Xaero version)",

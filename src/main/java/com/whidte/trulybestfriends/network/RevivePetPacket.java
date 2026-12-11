@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.ReviveProtection;
+import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -61,8 +62,9 @@ public class RevivePetPacket {
                 // 仅在确实死亡时才复活
                 if (!PetDeathState.isDeadSnapshot(nbt)) return;
 
-                // 白名单中的实体类型无法通过本模组复活
-                if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
+                // 白名单中的实体类型无法通过本模组复活（携带回收升级死亡的傀儡例外）
+                if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))
+                        && !ModularGolemsCompat.isRecycleRevivable(nbt)) {
                     player.sendSystemMessage(net.minecraft.network.chat.Component
                             .translatable("trulybestfriends.revive.not_revivable")
                             .withStyle(net.minecraft.ChatFormatting.RED));
@@ -89,8 +91,10 @@ public class RevivePetPacket {
                 writeSafePosNearPlayer(nbt, player, level);
 
                 // 以 1 点生命值复活，并清除死亡标记
-                nbt.putFloat("Health", 1.0f);
+                ModularGolemsCompat.syncSnapshotHealth(nbt, 1.0f);
                 nbt.remove("Recalled");
+                nbt.remove(ModularGolemsCompat.ITEM_FORM_TAG);
+                nbt.remove(ModularGolemsCompat.RECYCLE_REVIVABLE_TAG);
                 PetDeathState.clear(nbt);
                 nbt.remove("DeathTime");
                 nbt.remove("HurtTime");
@@ -115,6 +119,7 @@ public class RevivePetPacket {
                 discardLoadedCopiesOutside(player.server, packet.petUuid, level);
                 if (!player.isCreative()) consumeItems(player);
                 trulybestfriends.clearPetDeathTime(packet.petUuid);
+                ModularGolemsCompat.invalidateCache(packet.petUuid);
                 completeRevive(level, packet.petUuid);
             } catch (IOException e) {
                 trulybestfriends.LOGGER.error("Failed to revive pet: {}", e.getMessage());

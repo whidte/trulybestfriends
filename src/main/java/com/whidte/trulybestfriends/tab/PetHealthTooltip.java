@@ -1,0 +1,79 @@
+package com.whidte.trulybestfriends.tab;
+
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
+import net.minecraft.world.inventory.tooltip.TooltipComponent;
+import org.jetbrains.annotations.NotNull;
+
+import javax.annotation.Nullable;
+import java.util.Locale;
+
+public record PetHealthTooltip(float currentHealth, float maxHealth) implements TooltipComponent {
+    private static final int MAX_HEARTS_PER_ROW = 10, MAX_ICON_HEARTS = 20, HEART_STEP_X = 8, ROW_HEIGHT = 10;
+    private static final ResourceLocation ICONS_TEXTURE = new ResourceLocation("minecraft", "textures/gui/icons.png");
+
+    static boolean isCompact(float maxHealth) {
+        return Mth.ceil(Math.max(1f, maxHealth) / 2.0f) > MAX_ICON_HEARTS;
+    }
+
+    static String compactText(float currentHealth, float maxHealth) {
+        return "×" + formatHealth(Math.max(0f, currentHealth)) + " / " + formatHealth(Math.max(1f, maxHealth));
+    }
+
+    private static String formatHealth(float value) {
+        return Math.abs(value - Math.round(value)) < 0.05f
+                ? Integer.toString(Math.round(value))
+                : String.format(Locale.ROOT, "%.1f", value);
+    }
+
+    private static void blitHeart(GuiGraphics g, int x, int y, int u) {
+        g.blit(ICONS_TEXTURE, x, y, u, 0, 9, 9, 256, 256);
+    }
+
+    public static final class Client implements ClientTooltipComponent {
+        private final float currentHealth;
+        private final int totalHearts;
+        @Nullable
+        private final String compactLabel;
+
+        public Client(PetHealthTooltip data) {
+            this.currentHealth = Math.max(0f, data.currentHealth());
+            float max = Math.max(1f, data.maxHealth());
+            this.totalHearts = Math.max(1, Mth.ceil(max / 2.0f));
+            this.compactLabel = isCompact(max) ? compactText(this.currentHealth, max) : null;
+        }
+
+        @Override
+        public int getHeight() {
+            return compactLabel != null ? ROW_HEIGHT
+                    : ((totalHearts + MAX_HEARTS_PER_ROW - 1) / MAX_HEARTS_PER_ROW) * ROW_HEIGHT;
+        }
+
+        @Override
+        public int getWidth(@NotNull Font font) {
+            return compactLabel != null ? 11 + font.width(compactLabel)
+                    : Math.min(totalHearts, MAX_HEARTS_PER_ROW) * HEART_STEP_X + 1;
+        }
+
+        @Override
+        public void renderImage(@NotNull Font font, int x, int y, @NotNull GuiGraphics g) {
+            if (compactLabel != null) {
+                blitHeart(g, x, y, 16);
+                if (currentHealth > 0f) blitHeart(g, x, y, 52);
+                g.drawString(font, compactLabel, x + 11, y + 1, currentHealth <= 0f ? 0xFFFF5555 : 0xFFFFFFFF, true);
+                return;
+            }
+            int halfHearts = currentHealth <= 0f ? 0 : Mth.ceil(currentHealth);
+            for (int i = 0; i < totalHearts; i++) {
+                int hx = x + (i % MAX_HEARTS_PER_ROW) * HEART_STEP_X;
+                int hy = y + (i / MAX_HEARTS_PER_ROW) * ROW_HEIGHT;
+                blitHeart(g, hx, hy, 16);
+                if (halfHearts >= (i + 1) * 2) blitHeart(g, hx, hy, 52);
+                else if (halfHearts == i * 2 + 1) blitHeart(g, hx, hy, 61);
+            }
+        }
+    }
+}

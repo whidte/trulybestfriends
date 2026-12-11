@@ -49,3 +49,31 @@ config="trulybestfriends.mixins.json"
     versionRange="[2001.3.1,)"
     ordering="AFTER"
     side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="modulargolems"
+    mandatory=false
+    versionRange="[2.7.6,)"
+    ordering="AFTER"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="jade"
+    mandatory=false
+    versionRange="[11.13.3,)"
+    ordering="AFTER"
+    side="CLIENT"
+
+[[dependencies.${mod_id}]]
+    modId="sophisticatedbackpacks"
+    mandatory=false
+    versionRange="[3.24.18.1488,)"
+    ordering="AFTER"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="travelersbackpack"
+    mandatory=false
+    versionRange="[9.1.47,)"
+    ordering="AFTER"
+    side="BOTH"
