@@ -331,8 +331,12 @@ public final class PetIOUtil {
 
         CompoundTag nbt = snapshot.copy();
         nbt.putInt("Priority", priority);
-        if (recalledValue) nbt.putBoolean("Recalled", true);
-        else nbt.remove("Recalled");
+        if (recalledValue) {
+            nbt.putBoolean("Recalled", true);
+        } else {
+            nbt.remove("Recalled");
+            BoundRecallGroup.clearTags(nbt);
+        }
         nbt.remove("LastDeathTime");
         applyRegisteredAt(nbtFile, nbt, oldNbt);
 

@@ -25,6 +25,9 @@ import static com.whidte.trulybestfriends.tab.RenderHelper.isMultipartPreview;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
 class PetEntry extends AbstractWidget {
+	static final int LIST_PREVIEW_WIDTH = ENTRY_WIDTH - 2;
+	static final int LIST_PREVIEW_HEIGHT = ENTRY_HEIGHT - 9 - 2;
+
 	private static final Quaternionf NORMAL_QUAT = new Quaternionf().rotateZ((float) Math.PI)
 			.rotateX(DEFAULT_ROT_Y * 20.0F * ((float) Math.PI / 180F));
 	private static final Quaternionf NORMAL_QUAT_PITCH = new Quaternionf().rotateX(DEFAULT_ROT_Y * 20.0F * ((float) Math.PI / 180F));
@@ -65,32 +68,7 @@ class PetEntry extends AbstractWidget {
 
 		LivingEntity pet = screen.getPreviewEntity(uuid);
 		if (pet != null) {
-			float miniScale = TrulyScreen.computePreviewScale(pet, BASE_SCALE * LIST_ENTRY_SCALE_RATIO);
-			int miniX = getX() + width / 2;
-			int miniY = getY() + (textY - getY()) / 2 + 7;
-			boolean multipart = isMultipartPreview(pet);
-			Quaternionf quat;
-			Quaternionf quatPitch;
-			if (multipart) {
-				String typeKey = pet.getType().builtInRegistryHolder().key().location().toString();
-				quat = MULTIPART_QUATS.computeIfAbsent(typeKey, ignored ->
-						buildMultipartPose(
-								detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0F * ((float) Math.PI / 180F),
-								multipartPitchRadians(DEFAULT_ROT_Y)));
-				quatPitch = MULTIPART_QUAT_PITCH;
-			} else {
-				quat = NORMAL_QUAT;
-				quatPitch = NORMAL_QUAT_PITCH;
-			}
-
-			applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, false);
-
-			guiGraphics.enableScissor(getX() + 1, getY() + 1, getX() + width - 1, textY - 1);
-			try {
-				renderEntityInInventory(guiGraphics, miniX, miniY, miniScale, quat, quatPitch, pet);
-			} finally {
-				guiGraphics.disableScissor();
-			}
+			renderListPreview(guiGraphics, pet, getX() + 1, getY() + 1);
 		}
 
 		int priority = PetIOUtil.clampPriority(
@@ -110,6 +88,38 @@ class PetEntry extends AbstractWidget {
 			guiGraphics.drawString(font, getMessage(), getX() + 3 - scrollOffset, textY - 1, textColor);
 		}
 		guiGraphics.disableScissor();
+	}
+
+	/**
+	 * 在指定预览矩形内渲染与宠物列表条目完全一致的模型预览（尺寸、缩放与旋转参数均与列表条目相同）。
+	 */
+	static void renderListPreview(GuiGraphics guiGraphics, LivingEntity pet, int boxX, int boxY) {
+		float miniScale = TrulyScreen.computePreviewScale(pet, BASE_SCALE * LIST_ENTRY_SCALE_RATIO);
+		int miniX = boxX + LIST_PREVIEW_WIDTH / 2;
+		int miniY = boxY + (ENTRY_HEIGHT - 9) / 2 + 6;
+		boolean multipart = isMultipartPreview(pet);
+		Quaternionf quat;
+		Quaternionf quatPitch;
+		if (multipart) {
+			String typeKey = pet.getType().builtInRegistryHolder().key().location().toString();
+			quat = MULTIPART_QUATS.computeIfAbsent(typeKey, ignored ->
+					buildMultipartPose(
+							detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0F * ((float) Math.PI / 180F),
+							multipartPitchRadians(DEFAULT_ROT_Y)));
+			quatPitch = MULTIPART_QUAT_PITCH;
+		} else {
+			quat = NORMAL_QUAT;
+			quatPitch = NORMAL_QUAT_PITCH;
+		}
+
+		applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, false);
+
+		guiGraphics.enableScissor(boxX, boxY, boxX + LIST_PREVIEW_WIDTH, boxY + LIST_PREVIEW_HEIGHT);
+		try {
+			renderEntityInInventory(guiGraphics, miniX, miniY, miniScale, quat, quatPitch, pet);
+		} finally {
+			guiGraphics.disableScissor();
+		}
 	}
 
 	@Override

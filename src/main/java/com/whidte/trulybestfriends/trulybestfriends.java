@@ -20,6 +20,8 @@ import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.PetSyncTracker;
 import com.whidte.trulybestfriends.network.PetWarningPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
+import com.whidte.trulybestfriends.network.ConvertRecalledGolemToItemPacket;
+import com.whidte.trulybestfriends.network.UnbindRecalledGroupPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
 import com.whidte.trulybestfriends.network.RequestPetDataPacket;
 import com.whidte.trulybestfriends.network.RequestTeamDataPacket;
@@ -364,6 +366,8 @@ public class trulybestfriends {
                 (packet, ctx) -> {
                     if (FMLEnvironment.dist == Dist.CLIENT) ClientPacketHandlers.handle(packet, ctx);
                 });
+        CHANNEL.registerMessage(20, ConvertRecalledGolemToItemPacket.class, ConvertRecalledGolemToItemPacket::encode, ConvertRecalledGolemToItemPacket::decode, ConvertRecalledGolemToItemPacket::handle);
+        CHANNEL.registerMessage(21, UnbindRecalledGroupPacket.class, UnbindRecalledGroupPacket::encode, UnbindRecalledGroupPacket::decode, UnbindRecalledGroupPacket::handle);
     }
 
     @SubscribeEvent

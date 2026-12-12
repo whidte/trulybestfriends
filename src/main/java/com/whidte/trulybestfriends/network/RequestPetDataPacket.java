@@ -87,6 +87,8 @@ public class RequestPetDataPacket {
                 // 同一轮已解析的原始快照，供存在性探测复用，避免重复读盘。
                 Map<UUID, CompoundTag> storedSnapshot = new HashMap<>();
                 Set<UUID> rideablePetUuids = trulybestfriends.getRideablePetUUIDs(player.serverLevel());
+                Set<UUID> carriedGolems = ModularGolemsCompat.collectCarriedGolemHolderUuids(player);
+                boolean hasReviveItems = RevivePetPacket.hasReviveItems(player);
                 if (petDir.toFile().exists()) {
                     File[] files = petDir.toFile().listFiles((d, n) -> PetIOUtil.isPetDataFileName(n));
                     if (files != null) {
@@ -102,11 +104,19 @@ public class RequestPetDataPacket {
                                 // 存储时已死亡的宠物有意不设世界实体。
                                 // 只有未加载的存活宠物才被视为丢失。
                                 boolean petLoaded = isPetLoaded(player, uuid);
-                                replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, petLoaded));
+                                boolean carriedItemForm = !petLoaded
+                                        && !storedNbt.getBoolean("Recalled")
+                                        && !PetDeathState.isDeadSnapshot(storedNbt)
+                                        && ModularGolemsCompat.isGolemSnapshot(storedNbt)
+                                        && carriedGolems.contains(uuid);
+                                replyNbt.putBoolean("Lost", !carriedItemForm && shouldMarkLost(storedNbt, petLoaded));
                                 replyNbt.putBoolean(ModularGolemsCompat.ITEM_FORM_TAG,
-                                        !petLoaded && ModularGolemsCompat.isItemForm(storedNbt));
+                                        !petLoaded && (ModularGolemsCompat.isItemForm(storedNbt) || carriedItemForm));
                                 // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
                                 trulybestfriends.injectDeathTimeIntoNbt(uuid, replyNbt);
+                                if (PetDeathState.isDeadSnapshot(storedNbt)) {
+                                    replyNbt.putBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG, hasReviveItems);
+                                }
                                 PetHealingManager.decorateClientNbt(
                                         player.server, player.getUUID(), uuid, storedNbt, replyNbt);
                                 replyNbt.putBoolean("Rideable", rideablePetUuids.contains(uuid));
@@ -178,10 +188,20 @@ public class RequestPetDataPacket {
     public static CompoundTag createUpdateNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
         CompoundTag liveNbt = getLoadedPetNbt(player, petUuid, storedNbt);
         CompoundTag replyNbt = liveNbt != null ? liveNbt : toClientNbt(storedNbt);
-        replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, liveNbt != null));
+        boolean loaded = liveNbt != null;
+        boolean carriedItemForm = !loaded
+                && !storedNbt.getBoolean("Recalled")
+                && !PetDeathState.isDeadSnapshot(storedNbt)
+                && !ModularGolemsCompat.isItemForm(storedNbt)
+                && ModularGolemsCompat.isGolemSnapshot(storedNbt)
+                && ModularGolemsCompat.hasCarriedGolemHolder(player, petUuid);
+        replyNbt.putBoolean("Lost", !carriedItemForm && shouldMarkLost(storedNbt, loaded));
         replyNbt.putBoolean(ModularGolemsCompat.ITEM_FORM_TAG,
-                liveNbt == null && ModularGolemsCompat.isItemForm(storedNbt));
+                !loaded && (ModularGolemsCompat.isItemForm(storedNbt) || carriedItemForm));
         trulybestfriends.injectDeathTimeIntoNbt(petUuid, replyNbt);
+        if (PetDeathState.isDeadSnapshot(storedNbt)) {
+            replyNbt.putBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG, RevivePetPacket.hasReviveItems(player));
+        }
         PetHealingManager.decorateClientNbt(
                 player.server, player.getUUID(), petUuid, storedNbt, replyNbt);
         decorateRideableState(player, petUuid, replyNbt);
@@ -204,8 +224,14 @@ public class RequestPetDataPacket {
         nbt.putBoolean("Rideable", trulybestfriends.isPetRideable(player.serverLevel(), petUuid));
     }
 
+    /**
+     * 外部模组兼容契约入口（如 Echo-Warrior 的 TbfLostStateMixin 以无描述符方式注入此 2 参静态方法）。
+     * 请勿新增同名重载或绕过此入口。
+     */
     static boolean shouldMarkLost(CompoundTag storedNbt, boolean loaded) {
-        return !loaded && !PetDeathState.isDeadSnapshot(storedNbt) && !ModularGolemsCompat.isItemForm(storedNbt);
+        return !loaded
+                && !PetDeathState.isDeadSnapshot(storedNbt)
+                && !ModularGolemsCompat.isItemForm(storedNbt);
     }
 
     /** 检查某个宠物实体当前是否已加载且归属于该玩家
@@ -259,12 +285,8 @@ public class RequestPetDataPacket {
         if (entity instanceof LivingEntity living) {
             nbt.putFloat("Health", living.getHealth());
             nbt.putFloat("MaxHealth", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
-            CompoundTag maxHealth = new CompoundTag();
-            maxHealth.putString("Name", "minecraft:generic.max_health");
-            maxHealth.putFloat("Base", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
-            ListTag attributes = new ListTag();
-            attributes.add(maxHealth);
-            nbt.put("Attributes", attributes);
+            nbt.put("Attributes", living.getAttributes().save());
+            PetEntitySnapshot.writeAttributeSnapshot(living, nbt);
         }
         return nbt;
     }

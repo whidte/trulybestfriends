@@ -1,5 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
+
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.ReviveProtection;
 import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
@@ -62,9 +64,8 @@ public class RevivePetPacket {
                 // 仅在确实死亡时才复活
                 if (!PetDeathState.isDeadSnapshot(nbt)) return;
 
-                // 白名单中的实体类型无法通过本模组复活（携带回收升级死亡的傀儡例外）
-                if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))
-                        && !ModularGolemsCompat.isRecycleRevivable(nbt)) {
+                // 白名单中的实体类型无法通过本模组复活
+                if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
                     player.sendSystemMessage(net.minecraft.network.chat.Component
                             .translatable("trulybestfriends.revive.not_revivable")
                             .withStyle(net.minecraft.ChatFormatting.RED));
@@ -214,38 +215,30 @@ public class RevivePetPacket {
         return instance.save(new CompoundTag());
     }
 
+    public static final String HAS_REVIVE_ITEMS_TAG = "TBF_HasReviveItems";
+
+    public static boolean hasReviveItems(ServerPlayer player) {
+        return player.isCreative() || hasItems(player);
+    }
+
     private static boolean hasItems(ServerPlayer player) {
         if (!Config.isReviveItemRequired()) return true;
         var item = ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(Config.reviveItem));
         if (item == null) return false;
-
-        int remaining = Config.reviveItemCount;
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(item)) {
-                remaining -= stack.getCount();
-                if (remaining <= 0) break;
-            }
-        }
-        return remaining <= 0;
+        return PlayerInventoryScanner.hasMatchingItems(
+                player,
+                stack -> stack.is(item),
+                Config.reviveItemCount);
     }
 
     private static boolean consumeItems(ServerPlayer player) {
         if (!Config.isReviveItemRequired()) return true;
         var item = ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(Config.reviveItem));
-        if (item == null || !hasItems(player)) return false;
-
-        int remaining = Config.reviveItemCount;
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(item)) {
-                int take = Math.min(remaining, stack.getCount());
-                stack.shrink(take);
-                remaining -= take;
-                if (remaining <= 0) break;
-            }
-        }
-        return true;
+        if (item == null) return false;
+        return PlayerInventoryScanner.consumeMatchingItems(
+                player,
+                stack -> stack.is(item),
+                Config.reviveItemCount);
     }
 
     private static void discardLoadedCopiesOutside(MinecraftServer server, UUID petUuid, ServerLevel targetLevel) {

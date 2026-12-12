@@ -120,7 +120,8 @@ public class RecallPetPacket {
                     PetWarningPacket.send(player, 2, packet.petUuid);
                     return;
                 }
-                if (allowRideSwap && !PetDeathState.isDeadSnapshot(nbt)
+                if (!BoundRecallGroup.isBoundRecalled(nbt)
+                        && allowRideSwap && !PetDeathState.isDeadSnapshot(nbt)
                         && TeleportPetToPlayerPacket.trySwapRecalledPet(
                         player, packet.petUuid, nbt, nbtFile, playerLevel)) {
                     return;
@@ -158,6 +159,12 @@ public class RecallPetPacket {
                     living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
                     living.discard();
                 }
+                return;
+            }
+
+            if (ModularGolemsCompat.isGolemSnapshot(nbt)
+                    && ModularGolemsCompat.trySummonItemFormGolem(
+                            player, packet.petUuid, nbt, nbtFile, playerLevel)) {
                 return;
             }
 
@@ -235,6 +242,25 @@ public class RecallPetPacket {
         }
     }
 
+    static boolean saveBoundPetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level,
+                                        UUID groupId, @org.jetbrains.annotations.Nullable UUID vehicleUuid, int seatIndex) {
+        try {
+            Path ownerDir = PetIOUtil.getOwnerDir(level, playerUuid);
+            Files.createDirectories(ownerDir);
+
+            File nbtFile = ownerDir.resolve(pet.getUUID() + ".nbt").toFile();
+
+            CompoundTag nbt = PetEntitySnapshot.capture(pet, playerUuid, level);
+            BoundRecallGroup.writeTags(nbt, groupId, vehicleUuid, seatIndex);
+            PetIOUtil.writePetSnapshot(nbtFile, nbt, true);
+            trulybestfriends.updatePetRecalledState(level, pet.getUUID(), true);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            trulybestfriends.LOGGER.error("Failed to save bound pet {}: {}", pet.getUUID(), e.getMessage(), e);
+            return false;
+        }
+    }
+
     private static boolean summonPet(ServerPlayer player, UUID petUuid, ServerLevel level,
                                      CompoundTag nbt, File nbtFile) {
         UUID ownerHint = PetIOUtil.ownerFromPetFile(nbtFile);
@@ -260,6 +286,10 @@ public class RecallPetPacket {
         }
 
         if (!nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) return true;
+
+        if (BoundRecallGroup.isBoundRecalled(nbt)) {
+            return BoundRecallGroup.releaseBoundGroup(player, petUuid, level);
+        }
 
         CompoundTag recalledSnapshot = nbt.copy();
         try {

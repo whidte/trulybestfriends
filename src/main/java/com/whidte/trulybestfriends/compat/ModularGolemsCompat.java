@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends.compat;
 
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
+import com.whidte.trulybestfriends.network.BoundRecallGroup;
 import com.whidte.trulybestfriends.network.NbtFileIO;
 import com.whidte.trulybestfriends.network.PetDeathState;
 import com.whidte.trulybestfriends.network.PetEntitySnapshot;
@@ -26,6 +27,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -45,8 +47,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -70,11 +74,11 @@ public final class ModularGolemsCompat {
 
     private static Class<?> abstractGolemClass, dogGolemClass, metalGolemClass,
             golemHolderClass, simpleFlagModifierClass;
-    private static Method getOwnerUuidMethod, getOwnerMethod, getGuardPosMethod, canWandModifyMethod,
+    private static Method getGuardPosMethod, canWandModifyMethod,
             untrackMethod, getAsStackMethod, transportAddGolemToPlayerMethod,
             checkRideMethod, hasGolemSaddleMethod,
             holderSetEntityMethod, holderGetHealthMethod, holderSetHealthMethod,
-            holderInventoryTickMethod, holderSummonMethod, transportSummonFromPlayerMethod,
+            holderSummonMethod, transportSummonFromPlayerMethod,
             configCardGetFilterMethod, configCardGetStackFilterMethod, modifierGetDescriptionIdMethod;
     private static MethodHandle defaultReturnToInventoryHandle;
     private static Field recordedPositionField, recordedGuardPosField, simpleFlagField;
@@ -92,7 +96,17 @@ public final class ModularGolemsCompat {
     }
 
     @Nullable
-    private static Method optMethod(Class<?> owner, String name, Class<?>... params) {
+    private static Class<?> optCls(String suffix) {
+        try {
+            return cls(suffix);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Method optMethod(@Nullable Class<?> owner, String name, Class<?>... params) {
+        if (owner == null) return null;
         try {
             return owner.getMethod(name, params);
         } catch (Throwable ignored) {
@@ -100,10 +114,16 @@ public final class ModularGolemsCompat {
         }
     }
 
-    private static Field declaredField(Class<?> owner, String name) throws NoSuchFieldException {
-        Field f = owner.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
+    @Nullable
+    private static Field optDeclaredField(@Nullable Class<?> owner, String name) {
+        if (owner == null) return null;
+        try {
+            Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void init() {
@@ -118,78 +138,78 @@ public final class ModularGolemsCompat {
             }
             try {
                 abstractGolemClass = cls("content.entity.common.AbstractGolemEntity");
-                dogGolemClass = cls("content.entity.dog.DogGolemEntity");
-                metalGolemClass = cls("content.entity.metalgolem.MetalGolemEntity");
                 golemHolderClass = cls("content.item.golem.GolemHolder");
-                Class<?> trackerImplClass = cls("content.entity.impl.GolemTrackerImpl");
-                simpleFlagModifierClass = cls("content.modifier.base.SimpleFlagModifier");
+            } catch (Throwable e) {
+                loaded = false;
+                trulybestfriends.LOGGER.warn("ModularGolemsCompat: failed to initialize core classes: {}", e.toString());
+                return;
+            }
 
-                getOwnerUuidMethod = abstractGolemClass.getMethod("getOwnerUUID");
-                getOwnerMethod = optMethod(abstractGolemClass, "getOwner");
-                getGuardPosMethod = abstractGolemClass.getMethod("getGuardPos");
-                canWandModifyMethod = optMethod(abstractGolemClass, "canWandModify", Player.class);
-                if (canWandModifyMethod == null) {
-                    canWandModifyMethod = abstractGolemClass.getMethod("canModify", Player.class);
-                }
-                checkRideMethod = abstractGolemClass.getMethod("checkRide", LivingEntity.class);
-                hasGolemSaddleMethod = optMethod(metalGolemClass, "hasGolemSaddle");
-                if (hasGolemSaddleMethod == null) {
-                    hasGolemSaddleMethod = optMethod(metalGolemClass, "hasShoulderSaddle");
-                }
+            dogGolemClass = optCls("content.entity.dog.DogGolemEntity");
+            metalGolemClass = optCls("content.entity.metalgolem.MetalGolemEntity");
+            simpleFlagModifierClass = optCls("content.modifier.base.SimpleFlagModifier");
 
+            getGuardPosMethod = optMethod(abstractGolemClass, "getGuardPos");
+            canWandModifyMethod = optMethod(abstractGolemClass, "canWandModify", Player.class);
+            if (canWandModifyMethod == null) {
+                canWandModifyMethod = optMethod(abstractGolemClass, "canModify", Player.class);
+            }
+            checkRideMethod = optMethod(abstractGolemClass, "checkRide", LivingEntity.class);
+            hasGolemSaddleMethod = optMethod(metalGolemClass, "hasGolemSaddle");
+            if (hasGolemSaddleMethod == null) {
+                hasGolemSaddleMethod = optMethod(metalGolemClass, "hasShoulderSaddle");
+            }
+
+            try {
                 Class<?> statusClass = cls("content.capability.GolemTracker$Status");
                 statusRetrieved = Enum.valueOf(statusClass.asSubclass(Enum.class), "RETRIEVED");
                 statusOtherRetrieved = Enum.valueOf(statusClass.asSubclass(Enum.class), "OTHER_RETRIEVED");
-                untrackMethod = abstractGolemClass.getMethod("untrack", statusClass, Entity.class);
-                getAsStackMethod = abstractGolemClass.getMethod("getAsStack");
-                try {
-                    defaultReturnToInventoryHandle = MethodHandles.privateLookupIn(trackerImplClass, MethodHandles.lookup())
-                            .findSpecial(trackerImplClass, "returnToInventory", MethodType.methodType(void.class), trackerImplClass);
-                } catch (Throwable ignored) {
-                    defaultReturnToInventoryHandle = null;
-                }
-
-                recordedPositionField = declaredField(abstractGolemClass, "recordedPosition");
-                recordedGuardPosField = declaredField(abstractGolemClass, "recordedGuardPos");
-                simpleFlagField = declaredField(simpleFlagModifierClass, "flag");
-                modifierGetDescriptionIdMethod = simpleFlagModifierClass.getMethod("getDescriptionId");
-
-                holderSetEntityMethod = golemHolderClass.getMethod("setEntity", abstractGolemClass);
-                holderGetHealthMethod = golemHolderClass.getMethod("getHealth", ItemStack.class);
-                holderSetHealthMethod = golemHolderClass.getMethod("setHealth", ItemStack.class, float.class);
-                holderInventoryTickMethod = golemHolderClass.getMethod(
-                        "inventoryTick", ItemStack.class, Level.class, Entity.class, int.class, boolean.class);
-                holderSummonMethod = golemHolderClass.getMethod(
-                        "summon", ItemStack.class, Level.class, Vec3.class, Player.class, Consumer.class);
-                try {
-                    if (golemHolderClass.getField("KEY_ENTITY").get(null) instanceof String s && !s.isEmpty()) {
-                        holderKeyEntity = s;
-                    }
-                } catch (Throwable ignored) {
-                }
-
-                Class<?> configCardClass = cls("content.item.card.ConfigCard");
-                configCardGetFilterMethod = configCardClass.getMethod("getFilter", Player.class);
-                configCardGetStackFilterMethod = optMethod(configCardClass, "getStackFilter", Player.class);
-
-                try {
-                    Class<?> transportClass = cls("content.item.wand.GolemTransportHandler");
-                    transportSummonFromPlayerMethod = optMethod(transportClass, "summonGolemFromPlayer", ServerPlayer.class, Predicate.class);
-                    for (Method m : transportClass.getMethods()) {
-                        if ("addGolemToPlayer".equals(m.getName()) && m.getParameterCount() == 3) {
-                            transportAddGolemToPlayerMethod = m;
-                            break;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-
-                loaded = true;
-                trulybestfriends.LOGGER.info("ModularGolemsCompat: ModularGolems detected, compatibility enabled.");
-            } catch (Throwable e) {
-                loaded = false;
-                trulybestfriends.LOGGER.warn("ModularGolemsCompat: failed to initialize reflection hooks: {}", e.toString());
+                untrackMethod = optMethod(abstractGolemClass, "untrack", statusClass, Entity.class);
+            } catch (Throwable ignored) {
             }
+            getAsStackMethod = optMethod(abstractGolemClass, "getAsStack");
+            try {
+                Class<?> trackerImplClass = cls("content.entity.impl.GolemTrackerImpl");
+                defaultReturnToInventoryHandle = MethodHandles.privateLookupIn(trackerImplClass, MethodHandles.lookup())
+                        .findSpecial(trackerImplClass, "returnToInventory", MethodType.methodType(void.class), trackerImplClass);
+            } catch (Throwable ignored) {
+                defaultReturnToInventoryHandle = null;
+            }
+
+            recordedPositionField = optDeclaredField(abstractGolemClass, "recordedPosition");
+            recordedGuardPosField = optDeclaredField(abstractGolemClass, "recordedGuardPos");
+            simpleFlagField = optDeclaredField(simpleFlagModifierClass, "flag");
+            modifierGetDescriptionIdMethod = optMethod(simpleFlagModifierClass, "getDescriptionId");
+
+            holderSetEntityMethod = optMethod(golemHolderClass, "setEntity", abstractGolemClass);
+            holderGetHealthMethod = optMethod(golemHolderClass, "getHealth", ItemStack.class);
+            holderSetHealthMethod = optMethod(golemHolderClass, "setHealth", ItemStack.class, float.class);
+            holderSummonMethod = optMethod(
+                    golemHolderClass, "summon", ItemStack.class, Level.class, Vec3.class, Player.class, Consumer.class);
+            try {
+                if (golemHolderClass.getField("KEY_ENTITY").get(null) instanceof String s && !s.isEmpty()) {
+                    holderKeyEntity = s;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            Class<?> configCardClass = optCls("content.item.card.ConfigCard");
+            configCardGetFilterMethod = optMethod(configCardClass, "getFilter", Player.class);
+            configCardGetStackFilterMethod = optMethod(configCardClass, "getStackFilter", Player.class);
+
+            Class<?> transportClass = optCls("content.item.wand.GolemTransportHandler");
+            transportSummonFromPlayerMethod = optMethod(transportClass, "summonGolemFromPlayer", ServerPlayer.class, Predicate.class);
+            if (transportClass != null) {
+                for (Method m : transportClass.getMethods()) {
+                    if ("addGolemToPlayer".equals(m.getName()) && m.getParameterCount() == 3) {
+                        transportAddGolemToPlayerMethod = m;
+                        break;
+                    }
+                }
+            }
+
+            loaded = true;
+            trulybestfriends.LOGGER.info("ModularGolemsCompat: ModularGolems detected, compatibility enabled.");
         }
     }
 
@@ -243,12 +263,16 @@ public final class ModularGolemsCompat {
         if (!isGolemEntity(entity) || !(entity.level() instanceof ServerLevel level)) return;
         if (!isBoundForCompat(level, entity.getUUID())) return;
         try {
-            recordedPositionField.set(entity, entity.position());
-            Object guardPos = getGuardPosMethod.invoke(entity);
-            if (guardPos instanceof BlockPos) recordedGuardPosField.set(entity, guardPos);
-            Object status = (cause == null || cause.getUUID().equals(getOwnerUUID(entity)))
-                    ? statusRetrieved : statusOtherRetrieved;
-            untrackMethod.invoke(entity, status, cause);
+            if (recordedPositionField != null) recordedPositionField.set(entity, entity.position());
+            if (getGuardPosMethod != null && recordedGuardPosField != null) {
+                Object guardPos = getGuardPosMethod.invoke(entity);
+                if (guardPos instanceof BlockPos) recordedGuardPosField.set(entity, guardPos);
+            }
+            if (untrackMethod != null && statusRetrieved != null && statusOtherRetrieved != null) {
+                Object status = (cause == null || cause.getUUID().equals(getOwnerUUID(entity)))
+                        ? statusRetrieved : statusOtherRetrieved;
+                untrackMethod.invoke(entity, status, cause);
+            }
         } catch (Throwable e) {
             trulybestfriends.LOGGER.debug("ModularGolemsCompat.prepareForDiscard failed: {}", e.toString());
         }
@@ -262,7 +286,7 @@ public final class ModularGolemsCompat {
             if (golem.isRemoved()) return Boolean.FALSE;
             Predicate<Object> filter = getEntityConfigFilter(user);
             if (filter != null && !filter.test(golem)) return Boolean.FALSE;
-            if (!(boolean) canWandModifyMethod.invoke(golem, user)) return Boolean.FALSE;
+            if (canWandModifyMethod != null && !(boolean) canWandModifyMethod.invoke(golem, user)) return Boolean.FALSE;
             if (!(user instanceof ServerPlayer sp)) return Boolean.TRUE;
             if (!sp.getUUID().equals(getOwnerUUID(golem))) return null;
             ServerLevel golemLevel = golem.level() instanceof ServerLevel sl ? sl : sp.serverLevel();
@@ -297,8 +321,8 @@ public final class ModularGolemsCompat {
     }
 
     private static boolean canCarryRiders(LivingEntity golem) {
-        if (dogGolemClass.isInstance(golem)) return true;
-        if (metalGolemClass.isInstance(golem) && hasGolemSaddleMethod != null) {
+        if (dogGolemClass != null && dogGolemClass.isInstance(golem)) return true;
+        if (metalGolemClass != null && metalGolemClass.isInstance(golem) && hasGolemSaddleMethod != null) {
             try {
                 return (boolean) hasGolemSaddleMethod.invoke(golem);
             } catch (Throwable ignored) {
@@ -370,7 +394,8 @@ public final class ModularGolemsCompat {
 
     /** 1.20.1 对着可骑乘傀儡右键召唤手杖时的兜底：从 TBF 收容空间放出第一只可骑乘到 {@code mount} 上的傀儡。 */
     public static boolean tryMountRecalledGolem(ServerPlayer sp, Level level, Player user, LivingEntity mount) {
-        if (!isLoaded() || sp == null || mount == null || !(level instanceof ServerLevel serverLevel)) return false;
+        if (!isLoaded() || holderSummonMethod == null || checkRideMethod == null
+                || sp == null || mount == null || !(level instanceof ServerLevel serverLevel)) return false;
         List<SummonCandidate> candidates = collectSortedSummonCandidates(sp);
         if (candidates.isEmpty()) return false;
 
@@ -486,14 +511,27 @@ public final class ModularGolemsCompat {
         }
     }
 
-    /** 拦截回收升级的 {@code returnToInventory()}：将死亡傀儡封存进 TBF 空间并允许复活。 */
+    /** 拦截回收升级的 {@code returnToInventory()}：主人在线时跨维度转为物品发还，离线则封存进 TBF 空间。 */
     public static boolean tryHandleRecycleDeath(Object golemObj) {
         if (!isLoaded() || !(golemObj instanceof LivingEntity golem)) return false;
         try {
             if (!(golem.level() instanceof ServerLevel level) || !isBoundForCompat(level, golem.getUUID())) return false;
             UUID ownerUuid = getOwnerUUID(golem);
-            if (ownerUuid != null && trulybestfriends.isKnownPlayer(level.getServer(), ownerUuid)
-                    && trulybestfriends.tryStoreRecycledGolem(golem, ownerUuid, level)) {
+            if (ownerUuid == null || !trulybestfriends.isKnownPlayer(level.getServer(), ownerUuid)) return false;
+
+            ServerPlayer onlineOwner = level.getServer().getPlayerList().getPlayer(ownerUuid);
+            if (onlineOwner != null && onlineOwner.isAlive() && getAsStackMethod != null) {
+                golem.unRide();
+                if (getAsStackMethod.invoke(golem) instanceof ItemStack stack && !stack.isEmpty()) {
+                    onGolemConvertedToItem(golem, onlineOwner);
+                    giveHolderStackToPlayer(onlineOwner, stack);
+                    golem.discard();
+                    finishClientSync(onlineOwner, golem.getUUID());
+                    return true;
+                }
+            }
+
+            if (trulybestfriends.tryStoreRecycledGolem(golem, ownerUuid, level)) {
                 invalidateCache(golem.getUUID());
                 queueRecallMessage(ownerUuid, golem);
                 return true;
@@ -519,8 +557,8 @@ public final class ModularGolemsCompat {
             try {
                 golem.unRide();
                 if (getAsStackMethod.invoke(golem) instanceof ItemStack stack && !stack.isEmpty()) {
-                    if (getOwnerMethod != null && transportAddGolemToPlayerMethod != null
-                            && getOwnerMethod.invoke(golem) instanceof ServerPlayer sp && sp.isAlive()) {
+                    if (golem instanceof OwnableEntity ownable && transportAddGolemToPlayerMethod != null
+                            && ownable.getOwner() instanceof ServerPlayer sp && sp.isAlive()) {
                         transportAddGolemToPlayerMethod.invoke(null, sp, stack, golem);
                         return;
                     }
@@ -535,12 +573,12 @@ public final class ModularGolemsCompat {
     /** 将回收升级词条在工具提示中的描述替换为本模组兼容说明。 */
     @Nullable
     public static List<MutableComponent> overrideRecycleModifierDetail(Object simpleFlagModifier) {
-        if (!isLoaded() || simpleFlagModifier == null) return null;
+        if (!isLoaded() || simpleFlagModifier == null || simpleFlagModifierClass == null) return null;
         try {
             if (!simpleFlagModifierClass.isInstance(simpleFlagModifier)) return null;
-            Object flag = simpleFlagField.get(simpleFlagModifier);
+            Object flag = simpleFlagField != null ? simpleFlagField.get(simpleFlagModifier) : null;
             boolean isRecycle = flag != null && "RECYCLE".equals(flag.toString());
-            if (!isRecycle) {
+            if (!isRecycle && modifierGetDescriptionIdMethod != null) {
                 String descId = (String) modifierGetDescriptionIdMethod.invoke(simpleFlagModifier);
                 isRecycle = descId != null && descId.endsWith(".recycle");
             }
@@ -565,6 +603,7 @@ public final class ModularGolemsCompat {
     }
 
     private static void tickPlayerRecalledGolems(ServerPlayer player) {
+        if (holderGetHealthMethod == null || holderSetHealthMethod == null) return;
         File[] files = listPetFiles(PetIOUtil.getOwnerDir(player));
         if (files == null || files.length == 0) return;
 
@@ -582,8 +621,7 @@ public final class ModularGolemsCompat {
             } catch (IOException ignored) {
                 continue;
             }
-            boolean recycleRevivableDead = PetDeathState.isDeadSnapshot(stored) && isRecycleRevivable(stored);
-            if ((!stored.getBoolean("Recalled") && !recycleRevivableDead)
+            if (!stored.getBoolean("Recalled") || PetDeathState.isDeadSnapshot(stored)
                     || isItemForm(stored) || !isGolemSnapshot(stored)) continue;
 
             try {
@@ -593,16 +631,10 @@ public final class ModularGolemsCompat {
                 float storedHealth = PetIOUtil.healthFrom(stored);
                 holderSetHealthMethod.invoke(null, virtualStack, storedHealth);
                 float before = (float) holderGetHealthMethod.invoke(null, virtualStack);
-                holderInventoryTickMethod.invoke(virtualStack.getItem(), virtualStack, level, player, 0, false);
+                virtualStack.getItem().inventoryTick(virtualStack, level, player, 0, false);
                 float after = (float) holderGetHealthMethod.invoke(null, virtualStack);
                 if (after > before && after > storedHealth) {
                     syncSnapshotHealth(stored, after);
-                    if (recycleRevivableDead && after > 0.0F) {
-                        PetDeathState.clear(stored);
-                        stored.remove(RECYCLE_REVIVABLE_TAG);
-                        stored.putBoolean("Recalled", true);
-                        trulybestfriends.clearPetDeathTime(petUuid);
-                    }
                     PetIOUtil.writePetState(file, stored, level, petUuid);
                     RequestPetDataPacket.syncStoredPetToPlayer(player, petUuid);
                 }
@@ -619,7 +651,7 @@ public final class ModularGolemsCompat {
 
     public static void clearCaches() {
         VIRTUAL_HOLDERS.clear();
-        BackpackCompat.clearCaches();
+        PlayerInventoryScanner.clearCaches();
         synchronized (PENDING_RECALL_MESSAGES) {
             PENDING_RECALL_MESSAGES.clear();
         }
@@ -627,11 +659,11 @@ public final class ModularGolemsCompat {
 
     /** 为客户端队伍槽位悬停提示构建 {@code GolemHolder} 物品栈。 */
     public static ItemStack buildClientTooltipStack(@Nullable LivingEntity previewEntity, @Nullable CompoundTag nbt) {
-        if (!isGolemEntity(previewEntity)) return ItemStack.EMPTY;
+        if (!isGolemEntity(previewEntity) || holderSetEntityMethod == null) return ItemStack.EMPTY;
         try {
             ItemStack stack = (ItemStack) holderSetEntityMethod.invoke(null, previewEntity);
             if (stack == null || stack.isEmpty()) return ItemStack.EMPTY;
-            if (nbt != null && nbt.contains("Health")) {
+            if (holderSetHealthMethod != null && nbt != null && nbt.contains("Health")) {
                 holderSetHealthMethod.invoke(null, stack, Math.max(0.0F, nbt.getFloat("Health")));
             }
             return stack;
@@ -689,6 +721,7 @@ public final class ModularGolemsCompat {
     private static ItemStack buildVirtualHolderStack(CompoundTag snapshot, UUID petUuid,
                                                      ServerLevel level, UUID ownerUuid,
                                                      @Nullable Predicate<Object> entityFilter) {
+        if (holderSetEntityMethod == null) return null;
         try {
             CompoundTag restoreTag = stripStateFlags(snapshot);
             PetDeathState.clear(restoreTag);
@@ -697,7 +730,7 @@ public final class ModularGolemsCompat {
             TeleportPetToPlayerPacket.restoreChestInventory(entity, restoreTag);
             if (entityFilter != null && !entityFilter.test(entity)) return null;
             ItemStack stack = (ItemStack) holderSetEntityMethod.invoke(null, entity);
-            if (stack != null && !stack.isEmpty()) {
+            if (holderSetHealthMethod != null && stack != null && !stack.isEmpty()) {
                 holderSetHealthMethod.invoke(null, stack, PetIOUtil.healthFrom(snapshot));
             }
             return stack;
@@ -710,6 +743,7 @@ public final class ModularGolemsCompat {
     @Nullable
     @SuppressWarnings("unchecked")
     private static Predicate<Object> getEntityConfigFilter(Player player) {
+        if (configCardGetFilterMethod == null) return null;
         try {
             return (Predicate<Object>) configCardGetFilterMethod.invoke(null, player);
         } catch (Throwable ignored) {
@@ -761,6 +795,70 @@ public final class ModularGolemsCompat {
         return false;
     }
 
+    /** 将处于 TBF 收容空间的已收回傀儡转为 {@code GolemHolder} 物品放进玩家原版物品栏（满则掉落在脚下）。 */
+    public static boolean convertRecalledGolemToItem(@Nullable ServerPlayer player, @Nullable UUID petUuid) {
+        if (!isLoaded() || player == null || petUuid == null) return false;
+        ServerLevel level = player.serverLevel();
+        if (!isBoundForCompat(level, petUuid)) return false;
+
+        trulybestfriends.flushPendingPetSaves(player.getUUID());
+        File nbtFile = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile();
+        if (!nbtFile.exists()) return false;
+        if (PetIOUtil.findEntity(player.server, petUuid) != null) return false;
+
+        CompoundTag stored;
+        try {
+            stored = NbtFileIO.readCompressed(nbtFile);
+        } catch (IOException e) {
+            trulybestfriends.LOGGER.error("Failed to read recalled golem {}: {}", petUuid, e.getMessage());
+            return false;
+        }
+        boolean isRecalledLiving = stored.getBoolean("Recalled") && !PetDeathState.isDeadSnapshot(stored);
+        boolean isRecycledDead = isRecycleRevivable(stored) && PetDeathState.isDeadSnapshot(stored);
+        if ((!isRecalledLiving && !isRecycledDead) || isItemForm(stored) || !isGolemSnapshot(stored)) {
+            return false;
+        }
+
+        if (BoundRecallGroup.isBoundRecalled(stored)) {
+            UUID groupId = BoundRecallGroup.getGroupId(stored);
+            if (groupId != null) {
+                BoundRecallGroup.unbindGroupById(player, groupId);
+            }
+            BoundRecallGroup.clearTags(stored);
+        }
+
+        ItemStack holderStack = buildVirtualHolderStack(stored, petUuid, level, player.getUUID(), null);
+        if (holderStack == null || holderStack.isEmpty()) return false;
+
+        // 先写盘落定物品形态标记，再交付物品，避免写盘失败或连点导致刷怪
+        try {
+            stored.putBoolean(ITEM_FORM_TAG, true);
+            stored.remove(RECYCLE_REVIVABLE_TAG);
+            stored.remove("Recalled");
+            PetIOUtil.writePetSnapshot(nbtFile, stored, false);
+            trulybestfriends.updatePetRecalledState(level, petUuid, false);
+            invalidateCache(petUuid);
+        } catch (IOException | RuntimeException e) {
+            trulybestfriends.LOGGER.error("Failed to convert recalled golem {} to item: {}", petUuid, e.getMessage());
+            return false;
+        }
+
+        giveHolderStackToPlayer(player, holderStack);
+        finishClientSync(player, petUuid);
+        return true;
+    }
+
+    private static void giveHolderStackToPlayer(ServerPlayer player, ItemStack holderStack) {
+        if (!player.getInventory().add(holderStack)) {
+            player.spawnAtLocation(holderStack);
+        } else {
+            player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.2F,
+                    ((player.getRandom().nextFloat() - player.getRandom().nextFloat()) * 0.7F + 1.0F) * 2.0F);
+        }
+        player.inventoryMenu.broadcastChanges();
+    }
+
     /** 处理处于物品形态的傀儡召唤；找不到时标记为丢失并提示玩家。 */
     public static boolean handleItemFormSummon(
             ServerPlayer player, UUID petUuid, CompoundTag nbt, File nbtFile, ServerLevel level, boolean warnIfDead) {
@@ -776,7 +874,44 @@ public final class ModularGolemsCompat {
         return true;
     }
 
-    /** 从玩家背包、副手、空间背包、精妙背包或旅行者背包（含穿戴及 Curios 槽）查找并释放物品形态傀儡。 */
+    /** 只读收集玩家当前随身/装备/背包/空间/饰品容器内所有 {@code GolemHolder} 对应的傀儡 UUID。 */
+    public static Set<UUID> collectCarriedGolemHolderUuids(@Nullable ServerPlayer player) {
+        if (!isLoaded() || player == null) return Set.of();
+        Set<UUID> found = new HashSet<>();
+        Predicate<ItemStack> probe = stack -> {
+            if (isGolemHolder(stack)) {
+                UUID id = extractGolemUuidFromHolder(stack);
+                if (id != null) found.add(id);
+            }
+            return false;
+        };
+
+        Boolean prevGuard = INTERNAL_SUMMON_GUARD.get();
+        INTERNAL_SUMMON_GUARD.set(Boolean.TRUE);
+        try {
+            if (transportSummonFromPlayerMethod != null) {
+                try {
+                    transportSummonFromPlayerMethod.invoke(null, player, probe);
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            INTERNAL_SUMMON_GUARD.set(prevGuard);
+        }
+
+        PlayerInventoryScanner.forEachMatchingItem(
+                player,
+                ModularGolemsCompat::isGolemHolder,
+                probe::test);
+        return found;
+    }
+
+    /** 只读判断玩家随身或任意背包容器中是否存在指定傀儡 UUID 的物品形态。 */
+    public static boolean hasCarriedGolemHolder(@Nullable ServerPlayer player, @Nullable UUID petUuid) {
+        return petUuid != null && collectCarriedGolemHolderUuids(player).contains(petUuid);
+    }
+
+    /** 从玩家背包、副手、胸甲/盔甲栏、空间背包、精妙背包或旅行者背包（含穿戴及 Curios 槽）查找并释放物品形态傀儡。 */
     public static boolean trySummonItemFormGolem(
             ServerPlayer player, UUID petUuid, CompoundTag nbt, File nbtFile, ServerLevel level) {
         if (!isLoaded() || holderSummonMethod == null || player == null || petUuid == null
@@ -798,12 +933,23 @@ public final class ModularGolemsCompat {
                             e.toString());
                 }
             }
-            if (!summoned[0] && !directMatcher.test(player.getOffhandItem())) {
-                for (int i = 0; i < 36; i++) {
-                    if (directMatcher.test(player.getInventory().getItem(i))) break;
+            if (!summoned[0]) {
+                directMatcher.test(player.getOffhandItem());
+                if (!summoned[0]) {
+                    for (ItemStack armor : player.getArmorSlots()) {
+                        if (directMatcher.test(armor)) break;
+                    }
+                }
+                if (!summoned[0]) {
+                    for (int i = 0; i < 36; i++) {
+                        if (directMatcher.test(player.getInventory().getItem(i))) break;
+                    }
+                }
+                if (summoned[0]) {
+                    player.getInventory().setChanged();
                 }
             }
-            return summoned[0] || BackpackCompat.extractMatchingFromPlayerBackpacks(
+            return summoned[0] || PlayerInventoryScanner.extractSingleMatchingFromBackpacks(
                     player,
                     stack -> isMatchingGolemHolder(stack, petUuid),
                     extracted -> summonSingleHolderStack(player, petUuid, nbt, nbtFile, level, extracted));
@@ -812,9 +958,12 @@ public final class ModularGolemsCompat {
         }
     }
 
+    private static boolean isGolemHolder(@Nullable ItemStack stack) {
+        return stack != null && !stack.isEmpty() && golemHolderClass != null && golemHolderClass.isInstance(stack.getItem());
+    }
+
     private static boolean isMatchingGolemHolder(@Nullable ItemStack stack, UUID petUuid) {
-        return stack != null && !stack.isEmpty() && golemHolderClass.isInstance(stack.getItem())
-                && petUuid.equals(extractGolemUuidFromHolder(stack));
+        return isGolemHolder(stack) && petUuid.equals(extractGolemUuidFromHolder(stack));
     }
 
     private static boolean summonSingleHolderStack(
@@ -860,6 +1009,7 @@ public final class ModularGolemsCompat {
         copy.remove("Recalled");
         copy.remove(ITEM_FORM_TAG);
         copy.remove(RECYCLE_REVIVABLE_TAG);
+        BoundRecallGroup.clearTags(copy);
         return copy;
     }
 
@@ -893,11 +1043,7 @@ public final class ModularGolemsCompat {
 
     @Nullable
     private static UUID getOwnerUUID(Entity entity) {
-        try {
-            return (UUID) getOwnerUuidMethod.invoke(entity);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return entity instanceof OwnableEntity ownable ? ownable.getOwnerUUID() : null;
     }
 
     @Nullable

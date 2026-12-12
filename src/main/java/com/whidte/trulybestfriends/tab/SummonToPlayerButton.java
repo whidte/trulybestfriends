@@ -4,6 +4,7 @@ import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
 import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
+import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
@@ -47,12 +48,11 @@ class SummonToPlayerButton extends AbstractWidget {
         this.screen = screen;
     }
 
-    /** 白名单中的实体类型无法通过本模组复活（携带回收升级死亡的傀儡例外）。 */
+    /** 白名单中的实体类型无法通过本模组复活。 */
     private boolean isPetNotRevivable() {
         CompoundTag nbt = screen.getSelectedNbt();
         return nbt != null && nbt.contains("EntityType")
-                && Config.isNoReviveEntity(nbt.getString("EntityType"))
-                && !ModularGolemsCompat.isRecycleRevivable(nbt);
+                && Config.isNoReviveEntity(nbt.getString("EntityType"));
     }
 
     private boolean isPetOnShoulder() {
@@ -83,12 +83,11 @@ class SummonToPlayerButton extends AbstractWidget {
         if (player.isCreative()) return true;
         var item = ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(Config.reviveItem));
         if (item == null) return false;
-        int count = 0;
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(item)) count += stack.getCount();
+        if (PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), Config.reviveItemCount)) {
+            return true;
         }
-        return count >= Config.reviveItemCount;
+        CompoundTag nbt = screen.getSelectedNbt();
+        return nbt != null && nbt.getBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG);
     }
 
     @Override
@@ -223,6 +222,7 @@ class SummonToPlayerButton extends AbstractWidget {
             }
             // 乐观更新：仅在磁盘存储状态时清除 Recalled 标记
             if (recalled) {
+                screen.clearOptimisticBoundRecalled(uuid, true);
                 CompoundTag nbt = screen.getSelectedNbt();
                 if (nbt != null) {
                     nbt.remove("Recalled");

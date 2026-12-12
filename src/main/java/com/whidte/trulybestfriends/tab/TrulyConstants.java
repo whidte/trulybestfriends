@@ -48,10 +48,6 @@ final class TrulyConstants {
 	static final int SEARCH_TOGGLE_SIZE = 12;
 	/** 模式切换按钮与筛选或搜索控件之间的水平间距。 */
 	static final int LIST_CONTROL_GAP_X = 2;
-	/** 放大镜模式切换按钮相对于标签页面板左边缘的 X 偏移。 */
-	static final int SEARCH_TOGGLE_OFFSET_X = LIST_PANEL_OFFSET_X;
-	/** 物种筛选器或搜索框相对于标签页面板左边缘的共享 X 偏移。 */
-	static final int LIST_MODE_CONTROL_OFFSET_X = SEARCH_TOGGLE_OFFSET_X + SEARCH_TOGGLE_SIZE + LIST_CONTROL_GAP_X;
 	/** 物种筛选器或搜索框的共享宽度。 */
 	static final int LIST_MODE_CONTROL_WIDTH = 60;
 	/** 主面板内深色列表框的右内边缘相对于标签页面板左边缘的 X 坐标（不含）。 */
@@ -64,6 +60,14 @@ final class TrulyConstants {
 	static final int SORT_BUTTON_X = LIST_BOX_RIGHT - SORT_BUTTON_MARGIN_RIGHT - SORT_BUTTON_SIZE;
 	/** 排序方向按钮相对于标签页面板上边缘的 Y 坐标，与物种筛选器同高并在其内垂直居中。 */
 	static final int SORT_BUTTON_Y = LIST_CONTROLS_OFFSET_Y + (LIST_CONTROL_HEIGHT - SORT_BUTTON_SIZE) / 2;
+	/** 详情侧边栏开关按钮（位于列表控制栏左侧，与排序开关对称）。 */
+	static final int DETAILS_BUTTON_SIZE = SORT_BUTTON_SIZE;
+	static final int DETAILS_BUTTON_X = LIST_PANEL_OFFSET_X;
+	static final int DETAILS_BUTTON_Y = SORT_BUTTON_Y;
+	/** 放大镜模式切换按钮相对于标签页面板左边缘的 X 偏移（位于侧边栏开关右侧）。 */
+	static final int SEARCH_TOGGLE_OFFSET_X = DETAILS_BUTTON_X + DETAILS_BUTTON_SIZE + LIST_CONTROL_GAP_X;
+	/** 物种筛选器或搜索框相对于标签页面板左边缘的共享 X 偏移。 */
+	static final int LIST_MODE_CONTROL_OFFSET_X = SEARCH_TOGGLE_OFFSET_X + SEARCH_TOGGLE_SIZE + LIST_CONTROL_GAP_X;
 	/** 排序依据选择器的宽度，与物种筛选器保持一致以对齐同一排控件。 */
 	static final int SORT_MODE_SELECTOR_WIDTH = LIST_MODE_CONTROL_WIDTH;
 	/** 排序依据选择器与排序方向按钮之间的水平间距。 */
@@ -115,6 +119,16 @@ final class TrulyConstants {
 	static final int SUMMON_TO_PLAYER_Y = 49;
 	/** 召唤至玩家按钮的宽度。 */
 	static final int SUMMON_TO_PLAYER_W = 60;
+	/** 村民 276 风格的左侧详情侧边栏尺寸（右侧重叠 4px 覆盖主面板左边框）。 */
+	static final int DETAILS_SIDEBAR_WIDTH = 100;
+	static final int DETAILS_SIDEBAR_BG_WIDTH = 104;
+	static final int DETAILS_SIDEBAR_CONTENT_X = 5;
+	static final int DETAILS_SIDEBAR_CONTENT_Y = 18;
+	static final int DETAILS_SIDEBAR_CONTENT_W = 88;
+	static final int DETAILS_SIDEBAR_CONTENT_H = 140;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_X = 94;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_Y = 18;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_H = 139;
 
 	/** 群体图标按钮的尺寸（正方形点击区域）。 */
 	static final int SQUAD_SIZE = 8;
@@ -212,6 +226,11 @@ final class TrulyConstants {
 	/** 10x10 图标按钮使用的悬停高亮边框。 */
 	static final ResourceLocation BORDER_10 =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/border_10.png");
+	/** 详情侧边栏展开/收起按钮图标。 */
+	static final ResourceLocation SIDEBAR_OPEN_ICON =
+			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_open.png");
+	static final ResourceLocation SIDEBAR_CLOSE_ICON =
+			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_close.png");
 	/** 群体编队槽位纹理。 */
 	static final ResourceLocation SQUAD_SLOT =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/slot.png");

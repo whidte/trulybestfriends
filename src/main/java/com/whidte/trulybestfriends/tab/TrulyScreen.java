@@ -17,6 +17,7 @@ import com.whidte.trulybestfriends.compat.JadeCompat;
 import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.compat.XaeroWaypointCompat;
 import com.whidte.trulybestfriends.compat.XaeroWorldMapCompat;
+import com.whidte.trulybestfriends.network.BoundRecallGroup;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.PetIOUtil;
 import com.whidte.trulybestfriends.network.RequestTeamDataPacket;
@@ -82,6 +83,10 @@ public class TrulyScreen extends Screen {
 	DeleteButton deleteButton;
 	ActionButton actionButton;
 	SummonToPlayerButton summonToPlayerButton;
+	DetailsSidebarButton detailsSidebarButton;
+	private final PetDetailsSidebar detailsSidebar = new PetDetailsSidebar();
+	private final List<net.minecraft.client.gui.components.Renderable> topTabWidgets = new ArrayList<>();
+	private int sidebarShiftX = 0;
 	/** 面板右侧竖排的两个页面标签（1.20.1 的 L2Tabs 做不了侧标签，由本模组自绘）。 */
 	SideTabButton petsSideTab;
 	SideTabButton squadSideTab;
@@ -114,6 +119,12 @@ public class TrulyScreen extends Screen {
 	boolean coordsHovered;
 	/** 生存模式下鼠标悬停在坐标上（装了 Xaero's Minimap 时改为创建临时路径点）。 */
 	boolean waypointHovered;
+	/** 鼠标悬停在已收回傀儡的“变回物品请点击”提示行上。 */
+	boolean convertToItemHovered;
+	/** 鼠标悬停在“已绑定收回”状态字样上。 */
+	boolean boundRecalledHovered;
+	/** 鼠标悬停在已绑定收回宠物的“解绑请点击”提示行上。 */
+	boolean unbindBoundHovered;
 	int areaRecallRange = Config.areaRecallDefaultRange;
 	Component warningText;
 	long warningUntil;
@@ -176,6 +187,7 @@ public class TrulyScreen extends Screen {
 
 	/** 为 L2Tabs TabManager 暴露受保护的 addRenderableWidget。 */
 	public <T extends net.minecraft.client.gui.components.events.GuiEventListener & net.minecraft.client.gui.components.Renderable & net.minecraft.client.gui.narration.NarratableEntry> T addWidgetPublic(T widget) {
+		topTabWidgets.add(widget);
 		return this.addRenderableWidget(widget);
 	}
 
@@ -272,6 +284,38 @@ public class TrulyScreen extends Screen {
 		return ModularGolemsCompat.isItemForm(getSelectedNbt());
 	}
 
+	boolean isDetailsSidebarOpen() {
+		return detailsSidebar.isOpen();
+	}
+
+	boolean isDetailsSidebarVisible() {
+		return detailsSidebar.isOpen();
+	}
+
+	void toggleDetailsSidebar() {
+		detailsSidebar.toggle();
+		applySidebarLayoutShift();
+	}
+
+	private void applySidebarLayoutShift() {
+		int baseLeft = (this.width - this.imageWidth) / 2;
+		int targetLeft = isDetailsSidebarVisible()
+				? Math.max(DETAILS_SIDEBAR_WIDTH + 2,
+						(this.width - (DETAILS_SIDEBAR_WIDTH + this.imageWidth)) / 2 + DETAILS_SIDEBAR_WIDTH)
+				: baseLeft;
+		int targetShift = targetLeft - baseLeft;
+		int delta = targetShift - sidebarShiftX;
+		if (delta == 0) return;
+		this.leftPos += delta;
+		this.sidebarShiftX = targetShift;
+		for (GuiEventListener child : this.children()) {
+			if (topTabWidgets.contains(child)) continue;
+			if (child instanceof net.minecraft.client.gui.components.AbstractWidget w) {
+				w.setX(w.getX() + delta);
+			}
+		}
+	}
+
 	boolean isButtonCooldownActive(long lastClickTick) {
 		return minecraft.level == null
 				|| minecraft.level.getGameTime() - lastClickTick < BUTTON_COOLDOWN_TICKS;
@@ -279,6 +323,31 @@ public class TrulyScreen extends Screen {
 
 	long currentGameTick() {
 		return minecraft.level != null ? minecraft.level.getGameTime() : 0L;
+	}
+
+	/** 乐观清除客户端缓存中同绑定组的临时绑定标记（可选同时清除 Recalled）。 */
+	void clearOptimisticBoundRecalled(UUID petUuid, boolean alsoClearRecalled) {
+		if (petUuid == null) return;
+		CompoundTag selectedNbt = petNbtCache.get(petUuid);
+		UUID groupId = BoundRecallGroup.getGroupId(selectedNbt);
+		if (groupId == null) return;
+		for (CompoundTag entry : petNbtCache.values()) {
+			if (entry != null && groupId.equals(BoundRecallGroup.getGroupId(entry))) {
+				BoundRecallGroup.clearTags(entry);
+				if (alsoClearRecalled) {
+					entry.remove("Recalled");
+				}
+			}
+		}
+	}
+
+	private List<Component> getBoundGroupDisplayNames(UUID groupId) {
+		List<UUID> sorted = BoundRecallGroup.collectSortedGroupUuids(petNbtCache, groupId);
+		List<Component> lines = new ArrayList<>(sorted.size());
+		for (UUID id : sorted) {
+			lines.add(getPetDisplayName(id));
+		}
+		return lines;
 	}
 
 	/** 数据损坏（无 Pos 或 Dimension）的宠物：单击直接删除，无需两步确认。
@@ -330,6 +399,8 @@ public class TrulyScreen extends Screen {
 		super.init();
 		speciesFilterButton = null;
 		searchBox = null;
+		topTabWidgets.clear();
+		sidebarShiftX = 0;
 		this.leftPos = (this.width - this.imageWidth) / 2;
 		this.topPos = (this.height - this.imageHeight) / 2;
 
@@ -348,6 +419,7 @@ public class TrulyScreen extends Screen {
 		saveSelectionThenReload();
 		addButtons();
 		addListControls();
+		applySidebarLayoutShift();
 	}
 
 	@Override
@@ -427,6 +499,8 @@ public class TrulyScreen extends Screen {
 				new ActionButton(this.leftPos + ACTION_X, this.topPos + ACTION_Y, this));
 		summonToPlayerButton = this.addRenderableWidget(new SummonToPlayerButton(
 				this.leftPos + SUMMON_TO_PLAYER_X, this.topPos + SUMMON_TO_PLAYER_Y, SUMMON_TO_PLAYER_W, this));
+		detailsSidebarButton = this.addRenderableWidget(new DetailsSidebarButton(
+				this.leftPos + DETAILS_BUTTON_X, this.topPos + DETAILS_BUTTON_Y, this));
 		// 右侧竖排标签：贴在面板右边缘外、向右伸出，尺寸与位置对齐 1.21.1 的 TabType.RIGHT。
 		int sideTabX = this.leftPos + this.imageWidth - 4;
 		petsSideTab = this.addRenderableWidget(new SideTabButton(sideTabX, this.topPos, this, false, false));
@@ -744,14 +818,22 @@ public class TrulyScreen extends Screen {
 		return System.currentTimeMillis() + serverTimeOffsetMs;
 	}
 
+	boolean isSelectedRecycledGolemInSpace() {
+		CompoundTag nbt = getSelectedNbt();
+		return nbt != null
+				&& ModularGolemsCompat.isRecycleRevivable(nbt)
+				&& !ModularGolemsCompat.isItemForm(nbt);
+	}
+
 	void updateButtonVisibility() {
 		boolean has = hasSelection() && !squadMode;
 		if (healButton != null) healButton.visible = has;
 		if (deleteButton != null) deleteButton.visible = has;
 		if (actionButton != null) actionButton.visible = has;
-		if (summonToPlayerButton != null) summonToPlayerButton.visible = has;
+		if (summonToPlayerButton != null) summonToPlayerButton.visible = has && !isSelectedRecycledGolemInSpace();
 		if (squadSummonButton != null) squadSummonButton.visible = squadMode;
 		if (teamSelectorButton != null) teamSelectorButton.visible = squadMode;
+		applySidebarLayoutShift();
 	}
 
 	int selectedTeamIndex() {
@@ -1110,6 +1192,9 @@ public class TrulyScreen extends Screen {
 		} else {
 			renderSquadGrid(g, mouseX, mouseY);
 		}
+		if (summonToPlayerButton != null) {
+			summonToPlayerButton.visible = hasSelection() && !squadMode && !isSelectedRecycledGolemInSpace();
+		}
 		PetEntry selectedEntry = null;
 		List<net.minecraft.client.gui.components.Renderable> dropdowns = new ArrayList<>();
 		for (GuiEventListener listener : this.children()) {
@@ -1119,6 +1204,8 @@ public class TrulyScreen extends Screen {
 				selectedEntry = entry;
 			} else if (listener instanceof DeleteButton) {
 				// 在下方实体预览之上渲染，这样大型模型不会盖住 X。
+			} else if (topTabWidgets.contains(listener)) {
+				// 顶部标签页放在侧边栏之后的更高深度渲染，覆盖组合面板上边界。
 			} else if (listener instanceof net.minecraft.client.gui.components.Renderable renderable) {
 				renderable.render(g, mouseX, mouseY, partialTick);
 			}
@@ -1144,7 +1231,24 @@ public class TrulyScreen extends Screen {
 			// 否则上一帧算出的悬停标志会让点击继续落到传送或建点上。
 			coordsHovered = false;
 			waypointHovered = false;
+			convertToItemHovered = false;
+			boundRecalledHovered = false;
+			unbindBoundHovered = false;
 			tpDimKey = null;
+		}
+		if (isDetailsSidebarVisible()) {
+			UUID selUuid = getSelectedUuid();
+			LivingEntity preview = selUuid != null ? getPreviewEntity(selUuid) : null;
+			renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> detailsSidebar.render(
+					g, font(), minecraft, this.leftPos, this.topPos, this.imageHeight,
+					selUuid, getSelectedNbt(), preview));
+		}
+		if (!topTabWidgets.isEmpty()) {
+			renderAtDepth(g, PET_INFO_OVERLAY_Z + 1, () -> {
+				for (net.minecraft.client.gui.components.Renderable tabWidget : topTabWidgets) {
+					tabWidget.render(g, mouseX, mouseY, partialTick);
+				}
+			});
 		}
 		if (deleteButton != null && deleteButton.visible) {
 			renderAtDepth(g, PET_INFO_OVERLAY_Z + 1,
@@ -1176,6 +1280,9 @@ public class TrulyScreen extends Screen {
 		}
 		if (teamSelectorButton != null) {
 			teamSelectorButton.renderTooltip(g, mouseX, mouseY);
+		}
+		if (detailsSidebarButton != null) {
+			detailsSidebarButton.renderTooltip(g, mouseX, mouseY);
 		}
 		if (squadDragging && squadDragUuid != null) {
 			LivingEntity dragged = getPreviewEntity(squadDragUuid);
@@ -1243,7 +1350,9 @@ public class TrulyScreen extends Screen {
 			}
 		}
 
-		if (JadeCompat.renderEntityTooltip(g, uuid, previewEntity, nbt, mouseX, mouseY, this.width, this.height)) {
+		JadeCompat.Content jadeContent = JadeCompat.getEntityContent(uuid, previewEntity, nbt);
+		if (jadeContent != null) {
+			PetHealthTooltip.renderJade(g, mouseX, mouseY, previewEntity, jadeContent);
 			return;
 		}
 
@@ -1254,11 +1363,10 @@ public class TrulyScreen extends Screen {
 		if (maxHealth <= 0f && previewEntity != null) maxHealth = previewEntity.getMaxHealth();
 		if (maxHealth <= 0f) maxHealth = PetIOUtil.DEFAULT_MAX_HEALTH;
 
-		List<Component> lines = List.of(
-				Component.empty().append(getPetDisplayName(uuid)).withStyle(ChatFormatting.WHITE),
-				Component.literal(resolveModDisplayName(nbt, previewEntity))
-						.withStyle(ChatFormatting.BLUE, ChatFormatting.ITALIC));
-		g.renderTooltip(font, lines, Optional.of(new PetHealthTooltip(currentHealth, maxHealth)), mouseX, mouseY);
+		Component petName = Component.empty().append(getPetDisplayName(uuid)).withStyle(ChatFormatting.WHITE);
+		Component modName = Component.literal(resolveModDisplayName(nbt, previewEntity))
+				.withStyle(ChatFormatting.BLUE, ChatFormatting.ITALIC);
+		PetHealthTooltip.renderFallback(g, font, mouseX, mouseY, previewEntity, petName, modName, currentHealth, maxHealth);
 	}
 
 	private static String resolveModDisplayName(CompoundTag nbt, LivingEntity previewEntity) {
@@ -1343,6 +1451,9 @@ public class TrulyScreen extends Screen {
 		tpDimKey = null;
 		coordsHovered = false;
 		waypointHovered = false;
+		convertToItemHovered = false;
+		boundRecalledHovered = false;
+		unbindBoundHovered = false;
 
 		UUID uuid = getSelectedUuid();
 		if (uuid == null) return;
@@ -1469,6 +1580,9 @@ public class TrulyScreen extends Screen {
 		if (nbt.contains("Health") && nbt.getFloat("Health") <= 0) {
 			coordsHovered = false;
 			waypointHovered = false;
+			convertToItemHovered = false;
+			boundRecalledHovered = false;
+			unbindBoundHovered = false;
 			tpDimKey = null;
 			// 白名单实体类型无法复活：显示警告而非物品图标
 			if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
@@ -1508,6 +1622,9 @@ public class TrulyScreen extends Screen {
 		if (uuid != null && isPetOnShoulder(uuid)) {
 			coordsHovered = false;
 			waypointHovered = false;
+			convertToItemHovered = false;
+			boundRecalledHovered = false;
+			unbindBoundHovered = false;
 			tpDimKey = null;
 			int maxTextWidth = this.imageWidth - PET_INFO_OFFSET_X - 4;
 			drawClippedScrollingString(g,
@@ -1525,21 +1642,37 @@ public class TrulyScreen extends Screen {
 		String dimKey = nbt.contains("Dimension") ? nbt.getString("Dimension") : "";
 		boolean isItemForm = ModularGolemsCompat.isItemForm(nbt);
 		boolean isRecalled = nbt.getBoolean("Recalled");
-		boolean hideCoords = isItemForm || isRecalled;
+		boolean isRecycledInSpace = ModularGolemsCompat.isRecycleRevivable(nbt) && !isItemForm;
+		boolean isBoundRecalled = isRecalled && !isItemForm && BoundRecallGroup.isBoundRecalled(nbt);
+		boolean canConvertToItem = (isRecalled || isRecycledInSpace) && !isItemForm
+				&& ModularGolemsCompat.isLoaded()
+				&& ModularGolemsCompat.isGolemSnapshot(nbt);
+		boolean hideCoords = isItemForm || isRecalled || isRecycledInSpace;
 		int infoRight = this.leftPos + this.imageWidth - 4;
 		int maxTextWidth = infoRight - lx;
 
-		// 第 1 行 (ly)：世界名称，对已收回或收回为物品的宠物显示对应状态
+		boolean compactThreeLines = isBoundRecalled && canConvertToItem;
+		int statusY = compactThreeLines ? ly - 4 : ly;
+		int unbindY = compactThreeLines ? ly + 4 : ly + 10;
+		int convertY = compactThreeLines ? ly + 12 : ly + 10;
+		int lineHitHeight = compactThreeLines ? 8 : 10;
+
+		// 第 1 行：世界名称，对已收回 / 已绑定收回 / 收回为物品的宠物显示对应状态
 		if (hideCoords) {
 			coordsHovered = false;
 			waypointHovered = false;
 			tpDimKey = null;
-			drawClippedScrollingString(g,
-					Component.translatable(isItemForm
-							? "trulybestfriends.coords.recalled_as_item"
-							: "trulybestfriends.coords.recalled"),
-					lx, ly, maxTextWidth, 0xAA5555);
+			String statusKey = isItemForm
+					? "trulybestfriends.coords.recalled_as_item"
+					: (isBoundRecalled ? "trulybestfriends.coords.bound_recalled" : "trulybestfriends.coords.recalled");
+			Component statusText = Component.translatable(statusKey);
+			int statusVisibleWidth = Math.min(font().width(statusText), maxTextWidth);
+			boundRecalledHovered = isBoundRecalled
+					&& mouseX >= lx && mouseX <= lx + statusVisibleWidth
+					&& mouseY >= statusY && mouseY < statusY + lineHitHeight;
+			drawClippedScrollingString(g, statusText, lx, statusY, maxTextWidth, 0xAA5555);
 		} else {
+			boundRecalledHovered = false;
 			Component dimText;
 			if (!dimKey.isEmpty()) {
 				String name = Config.getDimensionDisplayName(dimKey);
@@ -1550,18 +1683,52 @@ public class TrulyScreen extends Screen {
 			drawClippedScrollingString(g, dimText, lx, ly, maxTextWidth, 0x000000);
 		}
 
-		// 第 2 行 (ly + 10)：限时警告或坐标
+		// 第 2 行：限时警告或交互链接 / 坐标
 		if (warningText != null && System.currentTimeMillis() < warningUntil
 				&& warningUuid != null && warningUuid.equals(getSelectedUuid())) {
 			// 警告占用了第二行：必须清掉悬停态，否则上一帧残留的 true 会让点击仍然生效。
 			coordsHovered = false;
 			waypointHovered = false;
+			convertToItemHovered = false;
+			unbindBoundHovered = false;
 			int warnColor = hideCoords ? 0xFFFF55 : 0xFF5555;
 			drawClippedScrollingString(g, warningText, lx, ly + 10, maxTextWidth, warnColor);
+			if (boundRecalledHovered) {
+				List<Component> names = getBoundGroupDisplayNames(BoundRecallGroup.getGroupId(nbt));
+				if (!names.isEmpty()) g.renderComponentTooltip(font(), names, mouseX, mouseY);
+			}
 			return;
 		}
 
-		if (hideCoords) return;
+		if (hideCoords) {
+			if (isBoundRecalled) {
+				Component unbindText = Component.translatable("trulybestfriends.coords.unbind_bound_recalled");
+				int unbindVisibleWidth = Math.min(font().width(unbindText), maxTextWidth);
+				unbindBoundHovered = mouseX >= lx && mouseX <= lx + unbindVisibleWidth
+						&& mouseY >= unbindY && mouseY < unbindY + lineHitHeight;
+				int unbindColor = unbindBoundHovered ? 0xFFAA00 : 0x000000;
+				drawClippedScrollingString(g, unbindText, lx, unbindY, maxTextWidth, unbindColor);
+			} else {
+				unbindBoundHovered = false;
+			}
+			if (canConvertToItem) {
+				Component convertText = Component.translatable("trulybestfriends.coords.convert_golem_to_item");
+				int convertVisibleWidth = Math.min(font().width(convertText), maxTextWidth);
+				convertToItemHovered = mouseX >= lx && mouseX <= lx + convertVisibleWidth
+						&& mouseY >= convertY && mouseY < convertY + lineHitHeight;
+				int convertColor = convertToItemHovered ? 0xFFAA00 : 0x000000;
+				drawClippedScrollingString(g, convertText, lx, convertY, maxTextWidth, convertColor);
+			} else {
+				convertToItemHovered = false;
+			}
+			if (boundRecalledHovered) {
+				List<Component> names = getBoundGroupDisplayNames(BoundRecallGroup.getGroupId(nbt));
+				if (!names.isEmpty()) g.renderComponentTooltip(font(), names, mouseX, mouseY);
+			}
+			return;
+		}
+		convertToItemHovered = false;
+		unbindBoundHovered = false;
 
 		String coordStr = x + " " + y + " " + z;
 		boolean canTp = !dimKey.isEmpty() && minecraft.player != null && minecraft.player.isCreative();
@@ -1643,6 +1810,10 @@ public class TrulyScreen extends Screen {
 	@Override
 	public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
 		if (speciesFilterButton != null && speciesFilterButton.mouseScrolled(mouseX, mouseY, delta)) {
+			return true;
+		}
+		if (isDetailsSidebarVisible()
+				&& detailsSidebar.mouseScrolled(mouseX, mouseY, delta, this.leftPos, this.topPos)) {
 			return true;
 		}
 		if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
@@ -1739,6 +1910,30 @@ public class TrulyScreen extends Screen {
 			return true;
 		}
 		if (button == 0 && petUuids.size() > MAX_VISIBLE && clickScrollbar(mx, my)) return true;
+		if (isDetailsSidebarVisible() && detailsSidebar.mouseClicked(mx, my, button, this.leftPos, this.topPos)) {
+			return true;
+		}
+		if (button == 0 && unbindBoundHovered) {
+			UUID selected = getSelectedUuid();
+			if (selected != null) {
+				unbindBoundHovered = false;
+				boundRecalledHovered = false;
+				clearOptimisticBoundRecalled(selected, false);
+				trulybestfriends.CHANNEL.sendToServer(
+						new com.whidte.trulybestfriends.network.UnbindRecalledGroupPacket(selected));
+				return true;
+			}
+		}
+		if (button == 0 && convertToItemHovered) {
+			UUID selected = getSelectedUuid();
+			if (selected != null) {
+				convertToItemHovered = false;
+				clearOptimisticBoundRecalled(selected, false);
+				trulybestfriends.CHANNEL.sendToServer(
+						new com.whidte.trulybestfriends.network.ConvertRecalledGolemToItemPacket(selected));
+				return true;
+			}
+		}
 		if (button == 0 && waypointHovered && tpDimKey != null && !tpDimKey.isEmpty()) {
 			createPetWaypoint();
 			return true;
@@ -1769,6 +1964,7 @@ public class TrulyScreen extends Screen {
 			dragScrollbar(my);
 			return true;
 		}
+		if (isDetailsSidebarVisible() && detailsSidebar.mouseDragged(my, this.topPos)) return true;
 		if (isDraggingEntity) {
 			float sens = -Mth.clamp(BASE_DRAG_SENSITIVITY * ((float) REFERENCE_WINDOW_WIDTH / this.minecraft.getWindow().getWidth()), 0.25f, 0.5f);
 			rotX += (float) dx * sens;
@@ -1798,6 +1994,7 @@ public class TrulyScreen extends Screen {
 		}
 		if (speciesFilterButton != null && speciesFilterButton.mouseReleased(mx, my, button)) return true;
 		if (button == 0) {
+			if (detailsSidebar.mouseReleased(button)) return true;
 			if (isDraggingEntity) { isDraggingEntity = false; return true; }
 			if (isDraggingScrollbar) { isDraggingScrollbar = false; return true; }
 		}

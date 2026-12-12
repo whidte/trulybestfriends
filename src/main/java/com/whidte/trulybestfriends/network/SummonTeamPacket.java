@@ -9,6 +9,8 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -42,6 +44,7 @@ public class SummonTeamPacket {
             Path ownerDir = PetIOUtil.getOwnerDir(player);
             try {
                 CompoundTag data = PetTeamData.teamData(ownerDir);
+                Set<UUID> releasedBoundGroups = new HashSet<>();
                 for (UUID uuid : PetTeamData.memberUuids(data, color)) {
                     File nbtFile = ownerDir.resolve(uuid + ".nbt").toFile();
                     if (!nbtFile.exists()) continue;
@@ -52,6 +55,10 @@ public class SummonTeamPacket {
                     // 不设 "Lost" 过滤：未加载的成员仍可通过
                     // TeleportPetToPlayerPacket 的强制加载路径被召唤。
                     if (!recalled && !itemForm && (!nbt.contains("Pos") || !nbt.contains("Dimension"))) continue;
+                    if (recalled && BoundRecallGroup.isBoundRecalled(nbt)) {
+                        UUID groupId = BoundRecallGroup.getGroupId(nbt);
+                        if (groupId != null && !releasedBoundGroups.add(groupId)) continue;
+                    }
                     if (recalled || itemForm) {
                         RecallPetPacket.handleWithoutRideSwap(uuid, ctx);
                     } else {

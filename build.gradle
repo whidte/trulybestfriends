@@ -307,6 +307,7 @@ tasks.named('check') {
     dependsOn tasks.named('areaRecallMessageSmokeTest')
     dependsOn tasks.named('modCommandSuggestionSmokeTest')
     dependsOn tasks.named('clearOnDeathCleanupSmokeTest')
+    dependsOn tasks.named('externalCompatContractSmokeTest')
 }
 
 tasks.register('modCommandSuggestionSmokeTest', JavaExec) {
@@ -387,4 +388,12 @@ tasks.register('clearOnDeathCleanupSmokeTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.whidte.trulybestfriends.ClearOnDeathCleanupSmokeTest'
+}
+
+tasks.register('externalCompatContractSmokeTest', JavaExec) {
+    group = 'verification'
+    description = '验证外部模组（如 Echo-Warrior）依赖的 TBF 字节码契约与重载数量。'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ExternalCompatContractSmokeTest'
 }
