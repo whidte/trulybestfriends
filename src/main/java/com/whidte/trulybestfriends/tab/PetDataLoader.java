@@ -25,16 +25,26 @@ final class PetDataLoader {
 
 	private PetDataLoader() {}
 
-	static Component displayName(Minecraft minecraft, CompoundTag nbt) {
-		if (nbt.contains("CustomName") && minecraft.level != null) {
+	static Component customName(Minecraft minecraft, CompoundTag nbt) {
+		if (nbt != null && nbt.contains("CustomName") && minecraft.level != null) {
 			try {
-				return Component.Serializer.fromJson(
+				Component parsed = Component.Serializer.fromJson(
 						nbt.getString("CustomName"), minecraft.level.registryAccess());
+				if (parsed != null && !parsed.getString().isEmpty()) return parsed;
 			} catch (Exception ignored) {}
 		}
-		ResourceLocation id = ResourceLocation.tryParse(nbt.getString("EntityType"));
+		return null;
+	}
+
+	static Component speciesName(CompoundTag nbt) {
+		ResourceLocation id = nbt != null ? ResourceLocation.tryParse(nbt.getString("EntityType")) : null;
 		var type = id != null ? BuiltInRegistries.ENTITY_TYPE.get(id) : null;
 		return type != null ? type.getDescription() : Component.literal("???");
+	}
+
+	static Component displayName(Minecraft minecraft, CompoundTag nbt) {
+		Component custom = customName(minecraft, nbt);
+		return custom != null ? custom : speciesName(nbt);
 	}
 
 	/** 解析特定于主人的宠物存档目录。

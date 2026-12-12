@@ -22,7 +22,11 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** 客户端 -> 服务端：收回玩家给定半径内的所有已追踪宠物。 */
@@ -61,11 +65,14 @@ public class AreaRecallPacket implements CustomPacketPayload {
                 return;
             }
 
+            trulybestfriends.flushPendingPetSaves(ownerUuid);
             File[] files = ownerDir.toFile().listFiles((f, n) -> PetIOUtil.isPetDataFileName(n));
             if (files == null) {
 
                 return;
             }
+
+            Map<UUID, LivingEntity> eligibleOnline = new LinkedHashMap<>();
 
             for (File nbtFile : files) {
                 try {
@@ -92,15 +99,7 @@ public class AreaRecallPacket implements CustomPacketPayload {
                         // 所以「宠物站在 Sable 子级上 / 在子级 plot 内」都是真实距离。
                         // 注意别改成 distanceToSqr(Entity)——那个重载 Sable 并没有改写。
                         if (living.distanceTo(player) <= range) {
-                            // 丢弃前强制下骑，以避免残留的乘客引用
-                            living.ejectPassengers();
-                            living.stopRiding();
-                            ModularGolemsCompat.prepareForDiscard(living, player);
-                            Component petName = living.getDisplayName();
-                            if (RecallPetPacket.savePetToDisk(player.getUUID(), living, level)) {
-                                living.discard();
-                                recalled.add(new RecalledPet(petUuid, petName));
-                            }
+                            eligibleOnline.put(petUuid, living);
                         }
                         continue;
                     }
@@ -170,17 +169,83 @@ public class AreaRecallPacket implements CustomPacketPayload {
                 }
             }
 
+            processOnlineAreaRecalls(player, level, ownerUuid, eligibleOnline, recalled);
+
             if (!recalled.isEmpty()) {
                 // 只发给宠物主人（按归属 UUID 找在线玩家）；收回者通常就是主人。
                 ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerUuid);
                 if (owner != null) {
                     owner.sendSystemMessage(recallMessage(recalled));
+                    for (RecalledPet pet : recalled) {
+                        RequestPetDataPacket.syncStoredPetToPlayer(owner, pet.uuid());
+                    }
                 }
                 player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT,
                         net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
             }
         });
 
+    }
+
+    private static void processOnlineAreaRecalls(ServerPlayer player, ServerLevel level, UUID ownerUuid,
+                                                 Map<UUID, LivingEntity> eligibleOnline, List<RecalledPet> recalled) {
+        Set<UUID> handled = new HashSet<>();
+        for (LivingEntity candidate : eligibleOnline.values()) {
+            UUID candidateUuid = candidate.getUUID();
+            if (handled.contains(candidateUuid)) continue;
+
+            Entity root = candidate.getRootVehicle();
+            List<BoundRecallGroup.TreeNode> tree = root.isVehicle()
+                    ? BoundRecallGroup.collectRidingTree(root)
+                    : List.of();
+            boolean allEligible = tree.size() >= 2
+                    && tree.stream().allMatch(node -> eligibleOnline.containsKey(node.entity().getUUID()));
+
+            if (allEligible) {
+                UUID groupId = UUID.randomUUID();
+                List<LivingEntity> groupEntities = new ArrayList<>(tree.size());
+                List<Component> groupNames = new ArrayList<>(tree.size());
+                for (BoundRecallGroup.TreeNode node : tree) {
+                    UUID nodeUuid = node.entity().getUUID();
+                    handled.add(nodeUuid);
+                    LivingEntity living = eligibleOnline.get(nodeUuid);
+                    groupEntities.add(living);
+                    groupNames.add(living.getDisplayName());
+                }
+                // 先统一解绑骑乘关系再捕获快照，避免 Passengers 重复序列化
+                for (LivingEntity living : groupEntities) {
+                    living.stopRiding();
+                    living.ejectPassengers();
+                }
+                int savedCount = 0;
+                for (int i = 0; i < tree.size(); i++) {
+                    BoundRecallGroup.TreeNode node = tree.get(i);
+                    LivingEntity living = groupEntities.get(i);
+                    ModularGolemsCompat.prepareForDiscard(living, player);
+                    if (RecallPetPacket.saveBoundPetToDisk(
+                            ownerUuid, living, level, groupId, node.parentUuid(), node.seatIndex())) {
+                        living.discard();
+                        recalled.add(new RecalledPet(living.getUUID(), groupNames.get(i)));
+                        savedCount++;
+                    }
+                }
+                if (savedCount > 0 && savedCount < 2) {
+                    BoundRecallGroup.unbindGroupById(player, groupId);
+                }
+                continue;
+            }
+
+            handled.add(candidateUuid);
+            // 丢弃前强制下骑，以避免残留的乘客引用
+            candidate.ejectPassengers();
+            candidate.stopRiding();
+            ModularGolemsCompat.prepareForDiscard(candidate, player);
+            Component petName = candidate.getDisplayName();
+            if (RecallPetPacket.savePetToDisk(ownerUuid, candidate, level)) {
+                candidate.discard();
+                recalled.add(new RecalledPet(candidateUuid, petName));
+            }
+        }
     }
 
     /** 本次被收回的一只宠物：显示名 + UUID（UUID 用于生成点击命令）。 */

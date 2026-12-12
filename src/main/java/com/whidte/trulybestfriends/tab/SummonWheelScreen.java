@@ -59,6 +59,8 @@ public final class SummonWheelScreen extends Screen {
      * 0.62 又让选中段与未选中段分辨不出来，取中间值。
      */
     private static final float POINTER_DIM = 0.50F;
+    /** 未选中槽位宠物的亮度系数：保证可辨识度，同时与选中状态（1.0）拉开明暗差异。 */
+    private static final float UNSELECTED_PET_BRIGHTNESS = 0.60F;
     private static final int RADIAL_BACKGROUND_TEXTURE_SIZE = 128;
     private static final int IMPERIAL_ORDER_SIZE = 50;
     private static final int CENTER_BOTTLE_SIZE = 16;
@@ -216,7 +218,7 @@ public final class SummonWheelScreen extends Screen {
                 if (direction == selectedDirection) {
                     renderSelectedBorder(graphics, slotX, slotY);
                 }
-                float brightness = direction == selectedDirection ? 1.0F : 0.35F;
+                float brightness = direction == selectedDirection ? 1.0F : UNSELECTED_PET_BRIGHTNESS;
                 RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
                 try {
                     renderPet(graphics, slotX, slotY, entity);

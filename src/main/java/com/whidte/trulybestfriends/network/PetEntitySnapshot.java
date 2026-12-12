@@ -3,12 +3,15 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.TbfOwnerTag;
 import com.whidte.trulybestfriends.compat.SableCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.PlayerRideableJumping;
+import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 
 import java.util.UUID;
@@ -23,7 +26,32 @@ public final class PetEntitySnapshot {
      */
     private static final String UPSTREAM_OWNER_KEY = TbfOwnerTag.LEGACY_KEY;
 
+    public static final String ATTRIBUTE_SNAPSHOT_TAG = "TBF_Attributes";
+
     private PetEntitySnapshot() {}
+
+    public static void writeAttributeSnapshot(LivingEntity living, CompoundTag nbt) {
+        CompoundTag stats = new CompoundTag();
+        putAttr(living, stats, "max_health", Attributes.MAX_HEALTH);
+        putAttr(living, stats, "armor", Attributes.ARMOR);
+        putAttr(living, stats, "armor_toughness", Attributes.ARMOR_TOUGHNESS);
+        putAttr(living, stats, "movement_speed", Attributes.MOVEMENT_SPEED);
+        putAttr(living, stats, "flying_speed", Attributes.FLYING_SPEED);
+        putAttr(living, stats, "attack_damage", Attributes.ATTACK_DAMAGE);
+        if (living.getAttributes().hasAttribute(Attributes.JUMP_STRENGTH)) {
+            double jump = living.getAttributeValue(Attributes.JUMP_STRENGTH);
+            if (living instanceof PlayerRideableJumping || Math.abs(jump - 0.42) > 1.0e-4) {
+                stats.putDouble("jump_strength", jump);
+            }
+        }
+        if (!stats.isEmpty()) nbt.put(ATTRIBUTE_SNAPSHOT_TAG, stats);
+    }
+
+    private static void putAttr(LivingEntity living, CompoundTag stats, String key, Holder<Attribute> attr) {
+        if (living.getAttributes().hasAttribute(attr)) {
+            stats.putDouble(key, living.getAttributeValue(attr));
+        }
+    }
 
     public static CompoundTag capture(Entity entity, UUID ownerUUID, ServerLevel level) {
         CompoundTag nbt = new CompoundTag();
@@ -34,6 +62,7 @@ public final class PetEntitySnapshot {
 
         if (entity instanceof LivingEntity living) {
             nbt.putFloat("MaxHealth", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
+            writeAttributeSnapshot(living, nbt);
         }
         TeleportPetToPlayerPacket.backupChestInventory(entity, nbt);
         // 仅使用 TBF 自己的字段。此处绝不复用上游键：实体自身的 OwnerUUID /
@@ -44,6 +73,14 @@ public final class PetEntitySnapshot {
         nbt.putString("Dimension", level.dimension().location().toString());
         SableCompat.captureSubLevelInfo(nbt, level, entity.position());
         return copyRootEntityOnly(nbt);
+    }
+
+    /**
+     * 外部模组兼容契约入口（如 Echo-Warrior 启动期字节码检查强制要求该 3 参静态重载）。
+     * 请勿作为“项目内 0 引用死代码”移除，也不要新增除 3 参 / 4 参之外的同名 {@code restore} 重载。
+     */
+    public static Entity restore(CompoundTag snapshot, UUID expectedUuid, ServerLevel level) {
+        return restore(snapshot, expectedUuid, level, null);
     }
 
     /**

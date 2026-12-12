@@ -43,7 +43,7 @@ side="BOTH"
 [[dependencies.${mod_id}]]
 modId="ftbteams"
 type="optional"
-versionRange="[2101.1.2,)"
+versionRange="[0,)"
 ordering="AFTER"
 side="BOTH"
 
@@ -57,20 +57,20 @@ side="BOTH"
 [[dependencies.${mod_id}]]
 modId="jade"
 type="optional"
-versionRange="[15.10.4,)"
+versionRange="[0,)"
 ordering="AFTER"
 side="CLIENT"
 
 [[dependencies.${mod_id}]]
 modId="sophisticatedbackpacks"
 type="optional"
-versionRange="[3.25.22,)"
+versionRange="[0,)"
 ordering="AFTER"
 side="BOTH"
 
 [[dependencies.${mod_id}]]
 modId="travelersbackpack"
 type="optional"
-versionRange="[10.1.30,)"
+versionRange="[0,)"
 ordering="AFTER"
 side="BOTH"

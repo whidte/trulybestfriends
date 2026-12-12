@@ -150,6 +150,7 @@ class ActionButton extends AbstractWidget {
 
 		if (nbt != null && !currentlyItemForm) {
 			if (currentlyRecalled) {
+				screen.clearOptimisticBoundRecalled(uuid, true);
 				nbt.remove("Recalled");
 			} else {
 				nbt.putBoolean("Recalled", true);

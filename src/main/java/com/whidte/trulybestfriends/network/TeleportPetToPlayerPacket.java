@@ -174,6 +174,12 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
                 return;
             }
 
+            if (ModularGolemsCompat.isGolemSnapshot(nbt)
+                    && ModularGolemsCompat.trySummonItemFormGolem(
+                            player, packet.petUuid, nbt, nbtFile, playerLevel)) {
+                return;
+            }
+
             // 情况 3：宠物位于未加载的区块中——强制加载并推迟到下一个 tick。
             // setChunkForced 无法在同一 tick 内返回实体（实体加载是异步的），
             // 因此我们把请求排入队列，并在 onServerTick 中处理。
@@ -186,11 +192,6 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
                 // 如果区块已加载但未找到该实体，
                 // 说明它确实不存在——不要浪费待处理队列中的时间。
                 if (petLevel.hasChunk(cx, cz)) {
-                    if (ModularGolemsCompat.isGolemSnapshot(nbt)
-                            && ModularGolemsCompat.trySummonItemFormGolem(
-                                    player, packet.petUuid, nbt, nbtFile, playerLevel)) {
-                        return;
-                    }
                     PetWarningPacket.send(player, 1, packet.petUuid);
                     return;
                 }
@@ -215,11 +216,6 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
                 pendingSummons.add(new PendingSummon(
                         packet.petUuid, player.getUUID(), cx, cz, petLevel, rideSwapMountUuid));
             } else {
-                if (ModularGolemsCompat.isGolemSnapshot(nbt)
-                        && ModularGolemsCompat.trySummonItemFormGolem(
-                                player, packet.petUuid, nbt, nbtFile, playerLevel)) {
-                    return;
-                }
                 PetWarningPacket.send(player, 1, packet.petUuid);
             }
         });
@@ -435,30 +431,46 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
         if (ModularGolemsCompat.trySummonRecalledGolemFromSnapshot(nbt, petUuid, player, level, ownerHint)) {
             return true;
         }
+        return summonEntityFromDisk(nbt, petUuid, player, level, ownerHint, null) != null;
+    }
+
+    @org.jetbrains.annotations.Nullable
+    static Entity summonEntityFromDisk(CompoundTag nbt, UUID petUuid, ServerPlayer player, ServerLevel level,
+                                       UUID ownerHint, @org.jetbrains.annotations.Nullable Vec3 preferredPos) {
+        if (ModularGolemsCompat.trySummonRecalledGolemFromSnapshot(nbt, petUuid, player, level, ownerHint)) {
+            return level.getEntity(petUuid);
+        }
         CompoundTag summonNbt = prepareSummonSnapshot(nbt);
         Entity entity = PetEntitySnapshot.restore(summonNbt, petUuid, level, ownerHint);
-        if (entity == null) return false;
+        if (entity == null) return null;
         restoreChestInventory(entity, summonNbt);
         standPetUp(entity);
+
+        if (preferredPos != null) {
+            entity.setPos(preferredPos.x, preferredPos.y, preferredPos.z);
+            if (!level.tryAddFreshEntityWithPassengers(entity)) return null;
+            finishRestoredEntity(entity, summonNbt, player, level);
+            return entity;
+        }
 
         float bbWidth = entity instanceof LivingEntity living ? living.getBbWidth() : 0.6f;
         int radius = Math.max(1, (int) Math.ceil(bbWidth));
         Vec3 safePosition = PetIOUtil.findSafePositionNearPlayer(level, player, entity, radius, 6, 16);
         if (safePosition != null) {
             entity.setPos(safePosition.x, safePosition.y, safePosition.z);
-            if (!level.tryAddFreshEntityWithPassengers(entity)) return false;
+            if (!level.tryAddFreshEntityWithPassengers(entity)) return null;
             finishRestoredEntity(entity, summonNbt, player, level);
             if (entity instanceof LivingEntity living) {
                 living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
             }
-            return true;
+            return entity;
         }
         entity.setPos(player.getX(), player.getY(), player.getZ());
         if (level.tryAddFreshEntityWithPassengers(entity)) {
             finishRestoredEntity(entity, summonNbt, player, level);
-            return true;
+            return entity;
         }
-        return false;
+        return null;
     }
 
     private static Entity summonFromDiskAt(CompoundTag nbt, UUID petUuid, ServerPlayer player,
@@ -508,6 +520,7 @@ public class TeleportPetToPlayerPacket implements CustomPacketPayload {
 
     static CompoundTag prepareSummonSnapshot(CompoundTag nbt) {
         CompoundTag snapshot = nbt.copy();
+        BoundRecallGroup.clearTags(snapshot);
         if (snapshot.getBoolean("Sitting")) snapshot.putBoolean("Sitting", false);
         return snapshot;
     }

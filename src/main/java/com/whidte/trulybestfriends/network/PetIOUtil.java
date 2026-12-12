@@ -106,6 +106,16 @@ public final class PetIOUtil {
 				}
 			}
 		}
+		if (maxHealth <= 0.0F && nbt.contains("attributes")) {
+			for (Tag raw : nbt.getList("attributes", Tag.TAG_COMPOUND)) {
+				CompoundTag attribute = (CompoundTag) raw;
+				String id = attribute.getString("id");
+				if (MAX_HEALTH_ATTRIBUTE.equals(id) || LEGACY_MAX_HEALTH_ATTRIBUTE.equals(id)) {
+					maxHealth = (float) attribute.getDouble("base");
+					break;
+				}
+			}
+		}
 		return maxHealth;
 	}
 
@@ -331,8 +341,12 @@ public final class PetIOUtil {
 
         CompoundTag nbt = snapshot.copy();
         nbt.putInt("Priority", priority);
-        if (recalledValue) nbt.putBoolean("Recalled", true);
-        else nbt.remove("Recalled");
+        if (recalledValue) {
+            nbt.putBoolean("Recalled", true);
+        } else {
+            nbt.remove("Recalled");
+            BoundRecallGroup.clearTags(nbt);
+        }
         nbt.remove("LastDeathTime");
         applyRegisteredAt(nbtFile, nbt, oldNbt);
 

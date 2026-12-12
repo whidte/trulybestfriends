@@ -21,6 +21,8 @@ import com.whidte.trulybestfriends.network.PetDeathState;
 import com.whidte.trulybestfriends.network.PetHealingManager;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
+import com.whidte.trulybestfriends.network.ConvertRecalledGolemToItemPacket;
+import com.whidte.trulybestfriends.network.UnbindRecalledGroupPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
 import com.whidte.trulybestfriends.network.RequestPetDataPacket;
 import com.whidte.trulybestfriends.network.RequestTeamDataPacket;
@@ -380,6 +382,8 @@ public class trulybestfriends {
                 });
         registrar.playToServer(DeletePetDataPacket.TYPE, DeletePetDataPacket.STREAM_CODEC, DeletePetDataPacket::handle);
         registrar.playToServer(ReleaseRecalledPetPacket.TYPE, ReleaseRecalledPetPacket.STREAM_CODEC, ReleaseRecalledPetPacket::handle);
+        registrar.playToServer(ConvertRecalledGolemToItemPacket.TYPE, ConvertRecalledGolemToItemPacket.STREAM_CODEC, ConvertRecalledGolemToItemPacket::handle);
+        registrar.playToServer(UnbindRecalledGroupPacket.TYPE, UnbindRecalledGroupPacket.STREAM_CODEC, UnbindRecalledGroupPacket::handle);
         registrar.playToServer(DirectTeleportPetToPlayerPacket.TYPE, DirectTeleportPetToPlayerPacket.STREAM_CODEC, DirectTeleportPetToPlayerPacket::handle);
         registrar.playToServer(RequestTeamDataPacket.TYPE, RequestTeamDataPacket.STREAM_CODEC, RequestTeamDataPacket::handle);
         registrar.playToServer(SetTeamMemberPacket.TYPE, SetTeamMemberPacket.STREAM_CODEC, SetTeamMemberPacket::handle);

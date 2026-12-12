@@ -17,7 +17,6 @@ import net.neoforged.fml.ModList;
 
 import javax.annotation.Nullable;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
@@ -26,7 +25,8 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Jade（15.10.4+）可选客户端兼容层（NeoForge 1.21.1）：反射调用 Jade 原生实体提示收集与渲染管线。
+ * Jade（15.10.4+）可选客户端兼容层（NeoForge 1.21.1）：
+ * 仅收集并渲染 Jade 的纯实体信息内容，不使用 Jade 自身的背景框、透明度或左侧图标。
  */
 public final class JadeCompat {
     private static final String JADE = "snownee.jade.";
@@ -37,16 +37,36 @@ public final class JadeCompat {
     private static Constructor<?> builderCtor, tooltipCtor, boxElementCtor;
     private static Method builderLevelMethod, builderPlayerMethod, builderEntityMethod, builderHitMethod,
             builderServerDataMethod, builderServerConnectedMethod, builderShowDetailsMethod, builderBuildMethod,
-            registrationInstanceMethod, getAccessorHandlerMethod, handlerGatherComponentsMethod, handlerGetIconMethod,
+            registrationInstanceMethod, getAccessorHandlerMethod, handlerGatherComponentsMethod,
             tooltipSizeMethod, setCurrentUidMethod, providerGetUidMethod,
-            themeHelperGetMethod, themeHelperThemeMethod, boxSetThemeIconMethod, boxGetSizeMethod, boxRenderMethod;
+            boxSetPaddingMethod, boxGetCachedSizeMethod, boxRenderMethod;
     private static Class<?> entityAccessorClass;
-    private static Object elementHelperInstance;
-    private static Field themeTooltipStyleField;
+    private static Object elementHelperInstance, transparentBoxStyle;
+    private static Object[] screenDirections;
 
-    private static final Map<UUID, CachedBox> BOX_CACHE = new HashMap<>();
+    private static final Map<UUID, CachedContent> CONTENT_CACHE = new HashMap<>();
 
     private JadeCompat() {}
+
+    public record Content(Object box, Vec2 size) {
+        public int width() { return Mth.ceil(size.x); }
+        public int height() { return Mth.ceil(size.y); }
+
+        public void render(GuiGraphics g, int x, int y) {
+            g.pose().pushPose();
+            try {
+                g.pose().translate(x, y, 0.0F);
+                RenderSystem.enableBlend();
+                boxRenderMethod.invoke(box, g, 0.0F, 0.0F, size.x, size.y);
+                g.flush();
+            } catch (Throwable e) {
+                trulybestfriends.LOGGER.debug("JadeCompat.Content.render failed: {}", e.toString());
+            } finally {
+                g.setColor(1.0F, 1.0F, 1.0F, 1.0F);
+                g.pose().popPose();
+            }
+        }
+    }
 
     private static Class<?> cls(String suffix) throws ClassNotFoundException {
         return Class.forName(JADE + suffix);
@@ -82,7 +102,6 @@ public final class JadeCompat {
                 Class<?> handlerCls = cls("api.AccessorClientHandler");
                 Class<?> accessorCls = cls("api.Accessor");
                 handlerGatherComponentsMethod = handlerCls.getMethod("gatherComponents", accessorCls, Function.class);
-                handlerGetIconMethod = handlerCls.getMethod("getIcon", accessorCls);
 
                 Class<?> tooltipCls = cls("impl.Tooltip");
                 tooltipCtor = tooltipCls.getConstructor();
@@ -93,20 +112,19 @@ public final class JadeCompat {
                 setCurrentUidMethod = elemHelperCls.getMethod("setCurrentUid", ResourceLocation.class);
                 providerGetUidMethod = cls("api.IJadeProvider").getMethod("getUid");
 
-                Class<?> themeHelperCls = cls("api.theme.IThemeHelper");
-                themeHelperGetMethod = themeHelperCls.getMethod("get");
-                themeHelperThemeMethod = themeHelperCls.getMethod("theme");
-                Class<?> themeCls = cls("api.theme.Theme");
-                themeTooltipStyleField = themeCls.getField("tooltipStyle");
+                Class<?> boxStyleCls = cls("api.ui.BoxStyle");
+                transparentBoxStyle = boxStyleCls.getMethod("getTransparent").invoke(null);
+                Class<?> screenDirectionCls = cls("api.ui.ScreenDirection");
+                screenDirections = screenDirectionCls.getEnumConstants();
 
                 Class<?> boxCls = cls("impl.ui.BoxElement");
-                boxElementCtor = boxCls.getConstructor(tooltipCls, cls("api.ui.BoxStyle"));
-                boxSetThemeIconMethod = boxCls.getMethod("setThemeIcon", cls("api.ui.IElement"), themeCls);
-                boxGetSizeMethod = boxCls.getMethod("getSize");
+                boxElementCtor = boxCls.getConstructor(tooltipCls, boxStyleCls);
+                boxSetPaddingMethod = boxCls.getMethod("setPadding", screenDirectionCls, int.class);
+                boxGetCachedSizeMethod = boxCls.getMethod("getCachedSize");
                 boxRenderMethod = boxCls.getMethod("render", GuiGraphics.class, float.class, float.class, float.class, float.class);
 
                 loaded = true;
-                trulybestfriends.LOGGER.info("JadeCompat: Jade detected, native squad tooltip enabled.");
+                trulybestfriends.LOGGER.info("JadeCompat: Jade detected, info-only squad tooltip enabled.");
             } catch (Throwable e) {
                 loaded = false;
                 trulybestfriends.LOGGER.warn("JadeCompat: failed to initialize Jade reflection hooks: {}", e.toString());
@@ -120,55 +138,33 @@ public final class JadeCompat {
     }
 
     public static void clearCache() {
-        BOX_CACHE.clear();
+        CONTENT_CACHE.clear();
     }
 
-    /** 为指定宠物构建并渲染 Jade 原生悬浮提示框；未安装 Jade 或构建失败时返回 {@code false}。 */
-    public static boolean renderEntityTooltip(
-            GuiGraphics g, UUID petUuid, @Nullable LivingEntity previewEntity, @Nullable CompoundTag nbt,
-            int mouseX, int mouseY, int screenWidth, int screenHeight) {
-        if (!isLoaded() || petUuid == null || previewEntity == null) return false;
+    /** 为指定宠物收集并构建 Jade 纯信息内容（无背景、无图标）；未安装 Jade 或构建失败时返回 {@code null}。 */
+    @Nullable
+    public static Content getEntityContent(UUID petUuid, @Nullable LivingEntity previewEntity, @Nullable CompoundTag nbt) {
+        if (!isLoaded() || petUuid == null || previewEntity == null) return null;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null) return false;
+        if (mc.level == null || mc.player == null) return null;
 
         boolean shiftDown = Screen.hasShiftDown();
         try {
-            CachedBox cached = BOX_CACHE.get(petUuid);
-            Object box;
+            CachedContent cached = CONTENT_CACHE.get(petUuid);
             if (cached != null && cached.nbtRef == nbt && cached.shiftDown == shiftDown) {
-                box = cached.box;
-            } else {
-                box = buildBoxElement(mc, previewEntity, nbt, shiftDown);
-                BOX_CACHE.put(petUuid, new CachedBox(nbt, shiftDown, box));
+                return cached.content;
             }
-            if (box == null) return false;
-
-            Vec2 size = (Vec2) boxGetSizeMethod.invoke(box);
-            if (size == null || size.x <= 0f || size.y <= 0f) return false;
-
-            int w = Mth.ceil(size.x), h = Mth.ceil(size.y);
-            int rx = mouseX + 12 + w + 4 > screenWidth ? mouseX - 12 - w : mouseX + 12;
-            rx = Mth.clamp(rx, 4, Math.max(4, screenWidth - w - 4));
-            int ry = Mth.clamp(mouseY - 12, 4, Math.max(4, screenHeight - h - 4));
-
-            g.pose().pushPose();
-            try {
-                g.pose().translate(rx, ry, 400.0F);
-                RenderSystem.enableBlend();
-                boxRenderMethod.invoke(box, g, 0.0F, 0.0F, size.x, size.y);
-                g.flush();
-            } finally {
-                g.pose().popPose();
-            }
-            return true;
+            Content content = buildContent(mc, previewEntity, nbt, shiftDown);
+            CONTENT_CACHE.put(petUuid, new CachedContent(nbt, shiftDown, content));
+            return content;
         } catch (Throwable e) {
-            trulybestfriends.LOGGER.debug("JadeCompat.renderEntityTooltip failed: {}", e.toString());
-            return false;
+            trulybestfriends.LOGGER.debug("JadeCompat.getEntityContent failed: {}", e.toString());
+            return null;
         }
     }
 
     @Nullable
-    private static Object buildBoxElement(Minecraft mc, LivingEntity previewEntity,
+    private static Content buildContent(Minecraft mc, LivingEntity previewEntity,
                                         @Nullable CompoundTag nbt, boolean shiftDown) throws Throwable {
         Object handler = getAccessorHandlerMethod.invoke(registrationInstanceMethod.invoke(null), entityAccessorClass);
         if (handler == null) return null;
@@ -196,12 +192,16 @@ public final class JadeCompat {
         handlerGatherComponentsMethod.invoke(handler, accessor, collector);
         if ((int) tooltipSizeMethod.invoke(tooltip) <= 0) return null;
 
-        Object theme = themeHelperThemeMethod.invoke(themeHelperGetMethod.invoke(null));
-        Object box = boxElementCtor.newInstance(tooltip, themeTooltipStyleField.get(theme));
-        Object icon = handlerGetIconMethod.invoke(handler, accessor);
-        if (icon != null) boxSetThemeIconMethod.invoke(box, icon, theme);
-        return box;
+        Object box = boxElementCtor.newInstance(tooltip, transparentBoxStyle);
+        if (screenDirections != null) {
+            for (Object dir : screenDirections) {
+                boxSetPaddingMethod.invoke(box, dir, 0);
+            }
+        }
+        Vec2 size = (Vec2) boxGetCachedSizeMethod.invoke(box);
+        if (size == null || size.x <= 0f || size.y <= 0f) return null;
+        return new Content(box, size);
     }
 
-    private record CachedBox(@Nullable CompoundTag nbtRef, boolean shiftDown, @Nullable Object box) {}
+    private record CachedContent(@Nullable CompoundTag nbtRef, boolean shiftDown, @Nullable Content content) {}
 }
