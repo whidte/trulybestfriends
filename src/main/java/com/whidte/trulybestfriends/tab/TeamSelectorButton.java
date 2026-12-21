@@ -2,15 +2,13 @@ package com.whidte.trulybestfriends.tab;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
 /** 选择八支带颜色标识的宠物队伍中哪一支处于激活状态。 */
-class TeamSelectorButton extends AbstractWidget {
+class TeamSelectorButton extends TabWidget {
 
     private static final int ICON_SIZE = 16;
     /** 「鼠标离开面板就收起」判定的外扩余量（GUI 像素）。
@@ -33,15 +31,13 @@ class TeamSelectorButton extends AbstractWidget {
             "trulybestfriends.team.yellow"
     };
 
-    private final TrulyScreen screen;
     private final HoverDelay hoverDelay = new HoverDelay();
     private boolean expanded;
     private int hoveredTeam = -1;
 
     TeamSelectorButton(int x, int y, TrulyScreen screen) {
-        super(x, y, TEAM_SELECTOR_BUTTON_SIZE, TEAM_SELECTOR_BUTTON_SIZE,
+        super(x, y, TEAM_SELECTOR_BUTTON_SIZE, TEAM_SELECTOR_BUTTON_SIZE, screen,
                 TeamBanners.forIndex(screen.selectedTeamIndex()).getHoverName());
-        this.screen = screen;
     }
 
     @Override
@@ -89,11 +85,9 @@ class TeamSelectorButton extends AbstractWidget {
             }
         }
 
-        boolean centerHovered = mouseX >= getX() && mouseX < getX() + width
-                && mouseY >= getY() && mouseY < getY() + height;
-        int frameV = !active ? TEAM_SELECTOR_FRAME_DISABLED_V
-                : centerHovered ? TEAM_SELECTOR_FRAME_HOVERED_V : TEAM_SELECTOR_FRAME_NORMAL_V;
-        graphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, width, height, 256, 256);
+        boolean centerHovered = isPointInside(mouseX, mouseY);
+        blitWidgetFrame(graphics, !active ? TEAM_SELECTOR_FRAME_DISABLED_V
+                : centerHovered ? TEAM_SELECTOR_FRAME_HOVERED_V : TEAM_SELECTOR_FRAME_NORMAL_V);
         graphics.renderItem(TeamBanners.forIndex(screen.selectedTeamIndex()),
                 getX() + (width - ICON_SIZE) / 2,
                 getY() + (height - ICON_SIZE) / 2);
@@ -104,6 +98,7 @@ class TeamSelectorButton extends AbstractWidget {
         }
     }
 
+    @Override
     void renderTooltip(@NotNull GuiGraphics graphics, int mouseX, int mouseY) {
         Integer hoverTarget = visible && hoveredTeam >= 0 ? hoveredTeam : null;
         if (hoverDelay.isReady(hoverTarget)) {
@@ -126,13 +121,12 @@ class TeamSelectorButton extends AbstractWidget {
 
     /** 面板矩形内的判定，{@code margin} 为正时向外扩大该像素数。 */
     private boolean isInsidePanel(double mouseX, double mouseY, int margin) {
-        return mouseX >= panelX() - margin && mouseX < panelX() + TEAM_SELECTOR_PANEL_WIDTH + margin
-                && mouseY >= panelY() - margin && mouseY < panelY() + TEAM_SELECTOR_PANEL_HEIGHT + margin;
+        return rectContains(mouseX, mouseY, panelX() - margin, panelY() - margin,
+                TEAM_SELECTOR_PANEL_WIDTH + margin * 2, TEAM_SELECTOR_PANEL_HEIGHT + margin * 2);
     }
 
     private boolean isInsideButton(double mouseX, double mouseY) {
-        return mouseX >= getX() && mouseX < getX() + width
-                && mouseY >= getY() && mouseY < getY() + height;
+        return isPointInside(mouseX, mouseY);
     }
 
     @Override
@@ -232,10 +226,5 @@ class TeamSelectorButton extends AbstractWidget {
 
     private int panelY() {
         return getY() - TEAM_SELECTOR_GRID_Y - TEAM_SELECTOR_CELL_HEIGHT;
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
     }
 }

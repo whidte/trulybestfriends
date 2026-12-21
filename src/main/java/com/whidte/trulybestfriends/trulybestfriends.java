@@ -40,7 +40,6 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.advancements.Advancement;
 import net.minecraft.ChatFormatting;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -67,6 +66,7 @@ import net.minecraftforge.event.entity.living.AnimalTameEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.entity.PartEntity;
@@ -101,6 +101,12 @@ public class trulybestfriends {
     private static final Map<String, List<UUID>> indexCache = new ConcurrentHashMap<>();
     private static final Set<UUID> trackedPetUUIDs = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> blacklistedPetUUIDs = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> rideablePetUUIDs = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> knownPlayerUUIDs = ConcurrentHashMap.newKeySet();
+    private static final Map<UUID, ServerLevel> loadedTrackedPets = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> ownerlessEntityCache = new ConcurrentHashMap<>();
+    private static final long OWNERLESS_CACHE_TTL_NANOS = 10_000_000_000L;
+    private static final int OWNERLESS_CACHE_MAX_SIZE = 4096;
     private static final Map<UUID, UUID> forcedTrackingOwners = new ConcurrentHashMap<>();
     private static final Set<PendingRemoval> pendingRemovals = ConcurrentHashMap.newKeySet();
     private static final Map<ForcedChunk, Integer> forcedChunkReferences = new ConcurrentHashMap<>();
@@ -109,10 +115,6 @@ public class trulybestfriends {
     private static final Map<UUID, PendingPetSave> pendingPetSaves = new ConcurrentHashMap<>();
     /** 每个宠物最近一次捕获的实体状态；用于跳过冗余的 NBT 序列化。 */
     private static final Map<UUID, PetStateSignature> petStateSignatures = new ConcurrentHashMap<>();
-    /** 针对“宠物 NBT 存在于其它主人目录下”的短时负缓存。 */
-    private static final Map<UUID, Long> noForeignOwnerFileUntil = new ConcurrentHashMap<>();
-    /** 已确认的“无其它主人文件”结果的可信时长。 */
-    private static final long FOREIGN_OWNER_CHECK_TTL_NANOS = 10_000_000_000L;
     private static final Set<EntityNbtSaveFailure> reportedEntityNbtSaveFailures = ConcurrentHashMap.newKeySet();
     private static volatile boolean petIndexLoaded;
     private static final long PENDING_REMOVAL_TIMEOUT_TICKS = 100L;
@@ -160,6 +162,23 @@ public class trulybestfriends {
         com.whidte.trulybestfriends.client.ModParticleTypes.attach(context.getModEventBus());
     }
 
+    /** 使指定实体的“无主非 OwnableEntity”负缓存失效（玩家交互/骑乘/驯服时调用）。 */
+    public static void invalidateOwnerlessCache(UUID entityUUID) {
+        if (entityUUID != null) ownerlessEntityCache.remove(entityUUID);
+    }
+
+    /** 优先从已加载的已追踪宠物缓存表按 O(1) 查找活体实体。 */
+    public static Entity findLoadedTrackedPet(MinecraftServer server, UUID petUUID) {
+        if (server == null || petUUID == null) return null;
+        ServerLevel cachedLevel = loadedTrackedPets.get(petUUID);
+        if (cachedLevel != null && cachedLevel.getServer() == server) {
+            Entity entity = cachedLevel.getEntity(petUUID);
+            if (entity != null && !entity.isRemoved()) return entity;
+            loadedTrackedPets.remove(petUUID, cachedLevel);
+        }
+        return null;
+    }
+
     /** 判断指定 UUID 当前是否在读取黑名单中。 */
     public static boolean isPetUUIDBlacklisted(ServerLevel level, UUID petUUID) {
         loadPetIndex(level);
@@ -174,13 +193,10 @@ public class trulybestfriends {
     public static boolean unblacklistPetUUID(ServerLevel level, UUID petUUID) {
         if (!isPetUUIDBlacklisted(level, petUUID)) return false;
         try {
-            Path modDir = PetIOUtil.getModDir(level);
-            File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
-            if (indexFile.exists()) {
-                CompoundTag indexTag = NbtFileIO.readCompressed(indexFile);
+            if (!modifyPetIndexFile(PetIOUtil.getModDir(level), false, indexTag -> {
                 removeBlacklistEntry(indexTag, petUUID);
-                NbtFileIO.writeCompressed(indexTag, indexFile);
-            } else {
+                return true;
+            })) {
                 blacklistedPetUUIDs.remove(petUUID);
             }
             return true;
@@ -247,8 +263,8 @@ public class trulybestfriends {
                 || target instanceof PartEntity<?>) {
             return Optional.empty();
         }
-        ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(living.getType());
-        if (entityType == null || !Config.isClaimablePetWhitelisted(entityType.toString())) {
+        String entityType = entityTypeKey(living);
+        if (entityType == null || !Config.isClaimablePetWhitelisted(entityType)) {
             return Optional.empty();
         }
         loadPetIndex(level);
@@ -257,17 +273,13 @@ public class trulybestfriends {
             return Optional.empty();
         }
         if (INSTANCE.countOwnerPets(level, player.getUUID()) >= Config.maxPets) {
-            player.displayClientMessage(
-                    Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
-                            .withStyle(ChatFormatting.RED), true);
+            sendLimitReachedMessage(player);
             return Optional.of(LoadResult.LIMIT_REACHED);
         }
 
         LoadResult result = tryLoadPet(living, player.getUUID(), level, false);
         if (result == LoadResult.LIMIT_REACHED) {
-            player.displayClientMessage(
-                    Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
-                            .withStyle(ChatFormatting.RED), true);
+            sendLimitReachedMessage(player);
         } else if (result == LoadResult.OK) {
             // 认领后这只宠物就在玩家身边，直接满足「可传送 / 可收回」的前置条件。
             updatePetRideableState(level, living.getUUID());
@@ -275,12 +287,23 @@ public class trulybestfriends {
         return Optional.of(result);
     }
 
+    private static void sendLimitReachedMessage(ServerPlayer player) {
+        player.displayClientMessage(
+                Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
+                        .withStyle(ChatFormatting.RED), true);
+    }
+
+    private static String entityTypeKey(Entity entity) {
+        ResourceLocation id = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+        return id != null ? id.toString() : null;
+    }
+
     private static LoadResult tryLoadPet(LivingEntity living, UUID ownerUUID, ServerLevel level,
                                          boolean forceTracking) {
+        invalidateOwnerlessCache(living.getUUID());
         if (!isKnownPlayer(level.getServer(), ownerUUID)) return LoadResult.UNKNOWN_OWNER;
-        ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(living.getType());
-        String entityTypeKey = entityType != null ? entityType.toString() : null;
-        if (entityTypeKey != null && Config.isAutoRegisterBlacklisted(entityTypeKey)) {
+        String typeKey = entityTypeKey(living);
+        if (typeKey != null && Config.isAutoRegisterBlacklisted(typeKey)) {
             return LoadResult.TYPE_BLACKLISTED;
         }
         if (INSTANCE.countOwnerPets(level, ownerUUID) >= Config.maxPets) return LoadResult.LIMIT_REACHED;
@@ -303,12 +326,10 @@ public class trulybestfriends {
         loadPetIndex(level);
         UUID previousOwner = forcedTrackingOwners.get(petUUID);
         try {
-            Path modDir = PetIOUtil.getModDir(level);
-            Files.createDirectories(modDir);
-            File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
-            CompoundTag indexTag = indexFile.exists() ? NbtFileIO.readCompressed(indexFile) : new CompoundTag();
-            ForcedTrackingWhitelist.put(indexTag, petUUID, ownerUUID);
-            NbtFileIO.writeCompressed(indexTag, indexFile);
+            modifyPetIndexFile(PetIOUtil.getModDir(level), true, indexTag -> {
+                ForcedTrackingWhitelist.put(indexTag, petUUID, ownerUUID);
+                return true;
+            });
             forcedTrackingOwners.put(petUUID, ownerUUID);
             trackedPetUUIDs.add(petUUID);
             return true;
@@ -374,18 +395,15 @@ public class trulybestfriends {
     public void onAnimalTamed(AnimalTameEvent event) {
         Entity animal = event.getAnimal();
         if (animal.level().isClientSide() || Config.performanceMode) return;
+        invalidateOwnerlessCache(animal.getUUID());
         UUID owner = getCompatOwnerUUID(animal);
         if (owner != null) {
             if (isPetUUIDBlacklisted((ServerLevel) animal.level(), animal.getUUID())) return;
-            ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(animal.getType());
-            if (entityType != null && Config.isAutoRegisterBlacklisted(entityType.toString())) return;
+            String typeKey = entityTypeKey(animal);
+            if (typeKey != null && Config.isAutoRegisterBlacklisted(typeKey)) return;
             if (countOwnerPets((ServerLevel) animal.level(), owner) >= Config.maxPets) {
                 ServerPlayer ownerPlayer = animal.level().getServer().getPlayerList().getPlayer(owner);
-                if (ownerPlayer != null) {
-                    ownerPlayer.displayClientMessage(
-                            net.minecraft.network.chat.Component.translatable("trulybestfriends.limit.reached", Config.maxPets)
-                                    .withStyle(net.minecraft.ChatFormatting.RED), true);
-                }
+                if (ownerPlayer != null) sendLimitReachedMessage(ownerPlayer);
                 return;
             }
             savePetData(owner, animal, (ServerLevel) animal.level());
@@ -398,36 +416,32 @@ public class trulybestfriends {
     public void onEntityJoinLevel(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide() || !(event.getLevel() instanceof ServerLevel level)) return;
         Entity entity = event.getEntity();
+        UUID entityUUID = entity.getUUID();
         if (Config.performanceMode) {
             if (!petIndexLoaded) loadPetIndex(level);
-            if (!trackedPetUUIDs.contains(entity.getUUID())) return;
+            if (!trackedPetUUIDs.contains(entityUUID)) return;
         }
-        if (TeleportPetToPlayerPacket.isReleasingUntrackedDeath(entity.getUUID())) return;
-        if (discardIfStoredDead(entity, level)) return;
-        if (discardIfRecalled(entity, level)) return;
+        if (TeleportPetToPlayerPacket.isReleasingUntrackedDeath(entityUUID)) return;
+
+        boolean hasPotentialSnapshot = trackedPetUUIDs.contains(entityUUID)
+                || PetSnapshotOwners.ownerOf(entityUUID) != null;
         UUID ownerUUID = getCompatOwnerUUID(entity);
-        if (Config.performanceMode) {
-            if (ownerUUID != null && entity instanceof LivingEntity living) {
-                PetHealingManager.onEntityLoaded(living, ownerUUID);
-            }
-            if (ownerUUID != null) {
-                ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
-            }
-            return;
+        if (hasPotentialSnapshot && ownerUUID != null) {
+            if (discardIfStoredDead(entity, level, ownerUUID)) return;
+            if (!ModularGolemsCompat.isReleasingRecalledGolem(entityUUID)
+                    && discardIfRecalled(entity, level, ownerUUID)) return;
         }
-        if (ownerUUID != null) {
-            // 在（重新）加入时保存已追踪的宠物——覆盖跨维度传送门旅行
-            // （例如末地传送门）中实体以相同 UUID 被重新创建的情况。
-            // registerUntrackedOwnedPet 负责首次注册与索引更新。
-            if (trackedPetUUIDs.contains(entity.getUUID())
-                    || registerUntrackedOwnedPet(entity, ownerUUID, level)) {
-                boolean healingSnapshotPersisted = false;
-                if (entity instanceof LivingEntity living) {
-                    healingSnapshotPersisted = PetHealingManager.onEntityLoaded(living, ownerUUID);
-                }
-                if (!healingSnapshotPersisted) savePetData(ownerUUID, entity, level);
-                ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
+        if (Config.performanceMode) loadedTrackedPets.put(entityUUID, level);
+        if (ownerUUID != null && (Config.performanceMode
+                || trackedPetUUIDs.contains(entityUUID)
+                || registerUntrackedOwnedPet(entity, ownerUUID, level, true))) {
+            loadedTrackedPets.put(entityUUID, level);
+            boolean healingSnapshotPersisted = entity instanceof LivingEntity living
+                    && PetHealingManager.onEntityLoaded(living, ownerUUID);
+            if (!Config.performanceMode && !healingSnapshotPersisted) {
+                savePetData(ownerUUID, entity, level);
             }
+            ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
         }
     }
 
@@ -438,6 +452,7 @@ public class trulybestfriends {
                 || !(event.getEntityMounting() instanceof ServerPlayer player)
                 || !(event.getEntityBeingMounted() instanceof LivingEntity mount)) return;
         UUID mountUUID = mount.getUUID();
+        invalidateOwnerlessCache(mountUUID);
         if (isTrackedPet(mountUUID) && isOwnedBy(mount, player.getUUID())) {
             updatePetRideableState(level, mountUUID);
             return;
@@ -451,8 +466,12 @@ public class trulybestfriends {
     @SubscribeEvent
     public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (event.getLevel().isClientSide() || !(event.getEntity() instanceof LivingEntity living)) return;
-        boolean tracked = trackedPetUUIDs.contains(living.getUUID());
+        UUID entityUUID = living.getUUID();
+        ownerlessEntityCache.remove(entityUUID);
+        loadedTrackedPets.remove(entityUUID, event.getLevel());
+        boolean tracked = trackedPetUUIDs.contains(entityUUID);
         if (Config.performanceMode && !tracked) return;
+        if (!tracked && living.getRemovalReason() != Entity.RemovalReason.UNLOADED_TO_CHUNK) return;
         UUID ownerUUID = getCompatOwnerUUID(living);
         if (ownerUUID == null) return;
 
@@ -481,7 +500,9 @@ public class trulybestfriends {
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             flushPendingPetSaves(player.getUUID());
+            ModularGolemsCompat.flushDirtyRegen(player.getUUID(), player.serverLevel());
             PetSyncTracker.clearPlayer(player.getUUID());
+            EnhancedPetAi.onPlayerLogout(player.getUUID());
         }
     }
 
@@ -494,6 +515,7 @@ public class trulybestfriends {
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
         flushPendingPetSaves();
+        ModularGolemsCompat.flushAllDirtyRegen(event.getServer());
         PetHealingManager.shutdown();
         ReviveProtection.clear(event.getServer());
         petDeathTimes.clear();  // 死亡时刻仅在内存，不持久化
@@ -507,14 +529,25 @@ public class trulybestfriends {
         chunksForcedByMod.clear();
         localSyncCandidates.clear();
         pendingPetSaves.clear();
+        saveDrainQueue.clear();
+        syncTickCounter = 0;
+        localSyncTickCounter = 0;
+        performanceModeSyncTickCounter = 0;
+        saveTickCounter = 0;
+        bossRecallTickCounter = 0;
         petStateSignatures.clear();
-        noForeignOwnerFileUntil.clear();
         indexCache.clear();
         trackedPetUUIDs.clear();
         blacklistedPetUUIDs.clear();
+        rideablePetUUIDs.clear();
+        knownPlayerUUIDs.clear();
+        loadedTrackedPets.clear();
+        ownerlessEntityCache.clear();
         forcedTrackingOwners.clear();
         PetSnapshotOwners.clear();
+        PetTeamData.clearCache();
         FtbTeamsCompat.clear();
+        EnhancedPetAi.clear();
         ModularGolemsCompat.clearCaches();
         reportedEntityNbtSaveFailures.clear();
         petIndexLoaded = false;
@@ -530,6 +563,7 @@ public class trulybestfriends {
             ReviveProtection.tick(event.getServer());
             PetHealingManager.tick(event.getServer());
             ModularGolemsCompat.tickRecalledGolems(event.getServer());
+            EnhancedPetAi.tick(event.getServer());
 
             if (Config.performanceMode) {
                 syncTickCounter = 0;
@@ -564,10 +598,13 @@ public class trulybestfriends {
             }
             if (saveTickCounter >= Config.savePetDataCooldownTicks) {
                 saveTickCounter = 0;
-                // 取本轮待落盘快照。之后按 MAX_SAVES_PER_TICK 逐 tick 写入，
-                // 写入集合与原先"一次全部写出"完全相同，只是摊到后续几个 tick。
-                saveDrainQueue.clear();
-                saveDrainQueue.addAll(pendingPetSaves.keySet());
+                // 增量补入尚未排队的待落盘快照，避免大服超过单轮配额时尾部条目被饿死。
+                if (!pendingPetSaves.isEmpty()) {
+                    Set<UUID> alreadyQueued = new HashSet<>(saveDrainQueue);
+                    for (UUID pendingUuid : pendingPetSaves.keySet()) {
+                        if (alreadyQueued.add(pendingUuid)) saveDrainQueue.add(pendingUuid);
+                    }
+                }
             }
             for (int saveQuota = 0; saveQuota < MAX_SAVES_PER_TICK && !saveDrainQueue.isEmpty(); saveQuota++) {
                 UUID drainUuid = saveDrainQueue.poll();
@@ -581,6 +618,14 @@ public class trulybestfriends {
         if (!event.getEntity().level().isClientSide()
                 && ReviveProtection.blocksDamage(event.getEntity())) {
             event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onLivingDamage(LivingDamageEvent event) {
+        if (!event.isCanceled() && !event.getEntity().level().isClientSide()
+                && event.getEntity() instanceof ServerPlayer sp) {
+            EnhancedPetAi.onPlayerDamaged(sp, event.getSource(), event.getAmount());
         }
     }
 
@@ -625,20 +670,10 @@ public class trulybestfriends {
         String entityTypeKey = entityType != null ? entityType.toString() : null;
         if (Config.isNoReviveEntity(entityTypeKey)) return false;
 
-        ReviveProtection.remove(entity.getUUID());
-        PetHealingManager.clear(entity.getUUID());
-
-        if (!INSTANCE.savePetData(owner, entity, level, true) || !flushPendingPetSave(entity.getUUID())) {
-            pendingPetSaves.remove(entity.getUUID());
-            LOGGER.error("Pet {} will follow normal death because its stored-death snapshot could not be persisted",
-                    entity.getUUID());
+        if (!persistStoredDeath(entity, owner, level, false, directDeathSource,
+                "Pet {} will follow normal death because its stored-death snapshot could not be persisted")) {
             return false;
         }
-
-        petDeathTimes.put(entity.getUUID(), System.currentTimeMillis());
-        removePendingRemovals(owner, entity.getUUID());
-        updatePetRecalledState(level, entity.getUUID(), false);
-        sendStoredDeathMessage(entity, owner, level, directDeathSource);
         entity.ejectPassengers();
         entity.stopRiding();
         ModularGolemsCompat.prepareForDiscard(entity, null);
@@ -656,31 +691,35 @@ public class trulybestfriends {
 
         UUID petUuid = entity.getUUID();
         if (!petIndexLoaded) loadPetIndex(level);
-        if (!trackedPetUUIDs.contains(petUuid)) {
-            if (Config.performanceMode) return false;
-            if (isPetUUIDBlacklisted(level, petUuid)) return false;
-            ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
-            if (entityType != null && Config.isAutoRegisterBlacklisted(entityType.toString())) return false;
-            if (INSTANCE.countOwnerPets(level, ownerUUID) >= Config.maxPets) return false;
-            INSTANCE.updatePetIndex(entity, ownerUUID);
-        }
-
-        ReviveProtection.remove(petUuid);
-        PetHealingManager.clear(petUuid);
-
-        if (!INSTANCE.savePetData(ownerUUID, entity, level, true, true) || !flushPendingPetSave(petUuid)) {
-            pendingPetSaves.remove(petUuid);
-            LOGGER.error("Failed to store recycled golem {} into TBF space", petUuid);
+        if (!trackedPetUUIDs.contains(petUuid)
+                && (Config.performanceMode || !INSTANCE.registerUntrackedOwnedPet(entity, ownerUUID, level, false))) {
             return false;
         }
+        if (!persistStoredDeath(entity, ownerUUID, level, true, null,
+                "Failed to store recycled golem {} into TBF space")) {
+            return false;
+        }
+        ServerPlayer onlineOwner = level.getServer().getPlayerList().getPlayer(ownerUUID);
+        if (onlineOwner != null) RequestPetDataPacket.syncStoredPetToPlayer(onlineOwner, petUuid);
+        return true;
+    }
 
+    private static boolean persistStoredDeath(LivingEntity entity, UUID ownerUUID, ServerLevel level,
+                                              boolean recycleRevivable, DamageSource directDeathSource,
+                                              String failureLog) {
+        UUID petUuid = entity.getUUID();
+        ReviveProtection.remove(petUuid);
+        PetHealingManager.clear(petUuid);
+        if (!INSTANCE.savePetData(ownerUUID, entity, level, true, recycleRevivable)
+                || !flushPendingPetSave(petUuid)) {
+            pendingPetSaves.remove(petUuid);
+            LOGGER.error(failureLog, petUuid);
+            return false;
+        }
         petDeathTimes.put(petUuid, System.currentTimeMillis());
         removePendingRemovals(ownerUUID, petUuid);
         updatePetRecalledState(level, petUuid, false);
-        sendStoredDeathMessage(entity, ownerUUID, level, null);
-
-        ServerPlayer onlineOwner = level.getServer().getPlayerList().getPlayer(ownerUUID);
-        if (onlineOwner != null) RequestPetDataPacket.syncStoredPetToPlayer(onlineOwner, petUuid);
+        sendStoredDeathMessage(entity, ownerUUID, level, directDeathSource);
         return true;
     }
 
@@ -714,13 +753,21 @@ public class trulybestfriends {
     private static void forgetPetCaches(UUID petUuid) {
         petDeathTimes.remove(petUuid);
         petStateSignatures.remove(petUuid);
-        noForeignOwnerFileUntil.remove(petUuid);
+        loadedTrackedPets.remove(petUuid);
+        rideablePetUUIDs.remove(petUuid);
+        ownerlessEntityCache.remove(petUuid);
         ModularGolemsCompat.invalidateCache(petUuid);
         reportedEntityNbtSaveFailures.removeIf(failure -> petUuid.equals(failure.entityUUID()));
     }
 
-    private static void removePetFromIndexCache(UUID petUUID) {
-        PetClearOnDeath.removePetFromIndexCache(petUUID, indexCache);
+    private static void clearPetRuntimeState(UUID petUuid) {
+        ReviveProtection.remove(petUuid);
+        PetHealingManager.clear(petUuid);
+        pendingPetSaves.remove(petUuid);
+        PetPresenceProbe.cancel(petUuid);
+        trackedPetUUIDs.remove(petUuid);
+        forgetPetCaches(petUuid);
+        FtbTeamsCompat.forgetPet(petUuid);
     }
 
     /** 将内存中的死亡时刻注入到 NBT（仅用于网络同步给客户端，不写盘）。
@@ -738,10 +785,6 @@ public class trulybestfriends {
         return savePetData(ownerUUID, pet, level, false, false);
     }
 
-    private boolean savePetData(UUID ownerUUID, Entity pet, ServerLevel level, boolean storedDead) {
-        return savePetData(ownerUUID, pet, level, storedDead, false);
-    }
-
     private boolean savePetData(UUID ownerUUID, Entity pet, ServerLevel level, boolean storedDead,
                                 boolean recycleRevivable) {
         if (!isKnownPlayer(level.getServer(), ownerUUID)) {
@@ -749,6 +792,7 @@ public class trulybestfriends {
             return false;
         }
         PetHealingManager.onPetSaved(pet.getUUID(), ownerUUID);
+        FtbTeamsCompat.rememberPet(PetIOUtil.getModDir(level), pet.getUUID(), ownerUUID);
 
         // 低成本预检：capture() 会序列化整棵实体 NBT 树，而周期性同步会在固定
         // 的 tick 间隔对每个已加载宠物调用它。当实体的可观测状态（坐标、生命值、
@@ -762,7 +806,7 @@ public class trulybestfriends {
             }
         }
 
-        String entityTypeKey = ForgeRegistries.ENTITY_TYPES.getKey(pet.getType()).toString();
+        String entityTypeKey = entityTypeKey(pet);
         CompoundTag nbt;
         try {
             nbt = PetEntitySnapshot.capture(pet, ownerUUID, level);
@@ -779,15 +823,18 @@ public class trulybestfriends {
         // LastDeathTime 完全不由磁盘管理——改由服务器内存 Map (petDeathTimes) 记录，
         // 在封存死亡时写入，通过网络同步注入给客户端。不写盘避免被 syncAllPets 反复刷新。
         Path worldPath = level.getServer().getWorldPath(LevelResource.ROOT);
+        UUID recordedOwner = PetSnapshotOwners.ownerOf(pet.getUUID());
+        boolean foreignOwner = recordedOwner != null && !recordedOwner.equals(ownerUUID);
+        String ownerName = foreignOwner ? resolvePlayerName(level, ownerUUID) : null;
         pendingPetSaves.put(pet.getUUID(), new PendingPetSave(
                 ownerUUID,
                 pet.getUUID(),
                 worldPath,
                 nbt,
-                resolvePlayerName(level, ownerUUID),
+                ownerName,
                 entityTypeKey));
 
-        if (hasPetFileInOtherOwnerDir(PetIOUtil.getModDir(level), ownerUUID, pet.getUUID())) {
+        if (foreignOwner) {
             flushPendingPetSaves(ownerUUID);
         }
         return true;
@@ -857,7 +904,16 @@ public class trulybestfriends {
             File nbtFile = ownerDir.resolve(pending.petUUID() + ".nbt").toFile();
             boolean ownerChanged = false;
             if (!nbtFile.exists()) {
-                Path oldOwnerFile = findPetFileInOtherOwnerDir(modDir, pending.ownerUUID(), pending.petUUID());
+                Path oldOwnerFile = null;
+                UUID recordedOwner = PetSnapshotOwners.ownerOf(pending.petUUID());
+                if (recordedOwner != null && !recordedOwner.equals(pending.ownerUUID())) {
+                    Path candidate = PetIOUtil.getOwnerDir(modDir, recordedOwner)
+                            .resolve(pending.petUUID() + ".nbt");
+                    if (Files.exists(candidate)) oldOwnerFile = candidate;
+                }
+                if (oldOwnerFile == null) {
+                    oldOwnerFile = findPetFileInOtherOwnerDir(modDir, pending.ownerUUID(), pending.petUUID());
+                }
                 if (oldOwnerFile != null) {
                     Files.move(oldOwnerFile, nbtFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     removePetFromTeam(oldOwnerFile.getParent(), pending.petUUID());
@@ -871,7 +927,9 @@ public class trulybestfriends {
             PetSnapshotOwners.put(pending.petUUID(), pending.ownerUUID());
             if (ownerChanged) {
                 boolean recalled = NbtFileIO.readCompressed(nbtFile).getBoolean("Recalled");
-                updatePetIndexEntry(modDir, pending.ownerName(), pending.typeKey(), pending.petUUID(), recalled);
+                String resolvedName = pending.ownerName() != null
+                        ? pending.ownerName() : pending.ownerUUID().toString();
+                updatePetIndexEntry(modDir, resolvedName, pending.typeKey(), pending.petUUID(), recalled);
             }
             return true;
         } catch (IOException e) {
@@ -900,12 +958,6 @@ public class trulybestfriends {
             this.chunkZ = chunkZ;
             this.expiresAtTick = expiresAtTick;
         }
-
-        UUID ownerUUID() { return ownerUUID; }
-        UUID petUUID() { return petUUID; }
-        ServerLevel level() { return level; }
-        int chunkX() { return chunkX; }
-        int chunkZ() { return chunkZ; }
     }
 
     private record ForcedChunk(ServerLevel level, int chunkX, int chunkZ) {}
@@ -914,32 +966,13 @@ public class trulybestfriends {
 
     private record EntityNbtSaveFailure(UUID entityUUID, String exceptionType, String exceptionMessage) {}
 
-    private static boolean hasPetFileInOtherOwnerDir(Path modDir, UUID currentOwnerUUID, UUID petUUID) {
-        // 主人变更很少发生，但该检查在每轮保存中都会运行，否则
-        // 每次都要列出所有主人目录。对已确认的“无过期文件”结果
-        // 记住一小段时间；正结果始终会重新检查，以便迁移仍能及时发生。
-        long now = System.nanoTime();
-        Long cachedUntil = noForeignOwnerFileUntil.get(petUUID);
-        if (cachedUntil != null && now < cachedUntil) return false;
-
-        try {
-            boolean found = findPetFileInOtherOwnerDir(modDir, currentOwnerUUID, petUUID) != null;
-            if (found) noForeignOwnerFileUntil.remove(petUUID);
-            else noForeignOwnerFileUntil.put(petUUID, now + FOREIGN_OWNER_CHECK_TTL_NANOS);
-            return found;
-        } catch (IOException e) {
-            LOGGER.error("Failed to check old owner pet file for {}: {}", petUUID, e.getMessage());
-            return false;
-        }
-    }
-
     public static boolean queuePendingRemoval(UUID ownerUUID, UUID petUUID, ServerLevel level, int chunkX, int chunkZ) {
         if (pendingRemovals.stream().anyMatch(pending ->
-                pending.ownerUUID().equals(ownerUUID) && pending.petUUID().equals(petUUID))) {
+                pending.ownerUUID.equals(ownerUUID) && pending.petUUID.equals(petUUID))) {
             return true;
         }
         long ownerPending = pendingRemovals.stream()
-                .filter(pending -> pending.ownerUUID().equals(ownerUUID))
+                .filter(pending -> pending.ownerUUID.equals(ownerUUID))
                 .count();
         if (ownerPending >= Config.maxPendingSummons + 2L) return false;
 
@@ -951,7 +984,7 @@ public class trulybestfriends {
 
     public static boolean isPendingRemoval(UUID ownerUUID, UUID petUUID) {
         return pendingRemovals.stream().anyMatch(pending ->
-                pending.ownerUUID().equals(ownerUUID) && pending.petUUID().equals(petUUID));
+                pending.ownerUUID.equals(ownerUUID) && pending.petUUID.equals(petUUID));
     }
 
     public static void retainForcedChunk(ServerLevel level, int chunkX, int chunkZ) {
@@ -1003,17 +1036,12 @@ public class trulybestfriends {
                                          Set<UUID> affectedOwners, Map<UUID, CompoundTag> updatedTeams) {
         if (ownerUUID != null) affectedOwners.add(ownerUUID);
         // 1. 先清理内存缓存与待处理队列，避免后续 tick 写回或继续召唤/探测
-        ReviveProtection.remove(petUUID);
-        PetHealingManager.clear(petUUID);
-        pendingPetSaves.remove(petUUID);
+        clearPetRuntimeState(petUUID);
         removePendingRemovalsForPet(petUUID);
         localSyncCandidates.removeIf(candidate -> candidate.entityUUID().equals(petUUID));
         TeleportPetToPlayerPacket.cancelPendingSummonsForPet(petUUID);
-        PetPresenceProbe.cancel(petUUID);
-        trackedPetUUIDs.remove(petUUID);
         forcedTrackingOwners.remove(petUUID);
-        forgetPetCaches(petUUID);
-        removePetFromIndexCache(petUUID);
+        PetClearOnDeath.removePetFromIndexCache(petUUID, indexCache);
         PetClearOnDeath.clearSharedCaches(petUUID);
 
         // 2. 删除所有主人目录下的宠物 NBT 文件与编队成员记录
@@ -1068,7 +1096,8 @@ public class trulybestfriends {
         Path petFile = PetIOUtil.getOwnerDir(player).resolve(petUUID + ".nbt");
         boolean ownsPendingSave = pending != null && player.getUUID().equals(pending.ownerUUID());
         boolean isShoulderPet = PetIOUtil.getShoulderEntity(player, petUUID) != null;
-        boolean isLoadedOwnedPet = isLoadedOwnedPet(player, petUUID);
+        boolean isLoadedOwnedPet = PetIOUtil.findEntity(player.getServer(), petUUID,
+                entity -> isOwnedBy(entity, player.getUUID())) != null;
         if (!Files.exists(petFile) && !ownsPendingSave && !isShoulderPet && !isLoadedOwnedPet) {
             // 服务端其实什么都不剩了：与其让玩家对着一个永远点不动的按钮，
             // 不如直接把客户端那条陈旧条目摘掉。
@@ -1112,22 +1141,16 @@ public class trulybestfriends {
             }
         }
 
-        pendingPetSaves.remove(petUUID);
-        PetHealingManager.clear(petUUID);
+        clearPetRuntimeState(petUUID);
         removePendingRemovals(player.getUUID(), petUUID);
         localSyncCandidates.removeIf(candidate -> candidate.entityUUID().equals(petUUID));
         TeleportPetToPlayerPacket.cancelPendingSummons(player.getUUID(), petUUID);
-        PetPresenceProbe.cancel(petUUID);
-        ReviveProtection.remove(petUUID);
-        trackedPetUUIDs.remove(petUUID);
-        forgetPetCaches(petUUID);
-        removePetFromIndexCache(petUUID);
-        FtbTeamsCompat.forgetPet(petUUID);
+        PetClearOnDeath.removePetFromIndexCache(petUUID, indexCache);
 
         try {
             Path modDir = PetIOUtil.getModDir(player);
             removePetTracking(modDir, petUUID);
-            deletePetFiles(modDir, petUUID);
+            PetClearOnDeath.deletePetFiles(modDir, petUUID, null, null);
             killReleasedPetWithVoidDamage(releasedDeadEntity);
             return true;
         } catch (IOException e) {
@@ -1210,7 +1233,7 @@ public class trulybestfriends {
                 if (ownerUUID.equals(forcedEntry.getValue())) petUUIDs.add(forcedEntry.getKey());
             }
             for (PendingRemoval pending : pendingRemovals) {
-                if (ownerUUID.equals(pending.ownerUUID())) petUUIDs.add(pending.petUUID());
+                if (ownerUUID.equals(pending.ownerUUID)) petUUIDs.add(pending.petUUID);
             }
             for (ServerLevel level : player.getServer().getAllLevels()) {
                 for (Entity entity : level.getEntities().getAll()) {
@@ -1225,24 +1248,19 @@ public class trulybestfriends {
                         String fileName = file.getFileName().toString();
                         if (!PetIOUtil.isPetDataFileName(fileName)) continue;
                         petFiles.add(file);
-                        try {
-                            petUUIDs.add(UUID.fromString(fileName.substring(0, fileName.length() - 4)));
-                        } catch (IllegalArgumentException ignored) {
-                            // 该指令仍会移除格式错误或遗留的 NBT 文件名。
-                        }
+                        UUID parsed = TbfOwnerTag.parse(fileName.substring(0, fileName.length() - 4));
+                        if (parsed != null) petUUIDs.add(parsed);
                     }
                 }
             }
 
             // 先停止排队的工作，使其无法在该指令清理文件时重新创建它们。
             pendingPetSaves.entrySet().removeIf(entry -> ownerUUID.equals(entry.getValue().ownerUUID()));
-            for (PendingRemoval pending : new ArrayList<>(pendingRemovals)) {
-                if (ownerUUID.equals(pending.ownerUUID())) removePendingRemoval(pending);
-            }
+            removePendingRemovalsIf(pending -> ownerUUID.equals(pending.ownerUUID));
             TeleportPetToPlayerPacket.cancelPendingSummons(ownerUUID);
 
             for (UUID petUUID : petUUIDs) {
-                removePetIndexEntry(indexTag, petUUID);
+                PetClearOnDeath.removePetIndexEntry(indexTag, petUUID, indexCache);
                 ForcedTrackingWhitelist.remove(indexTag, petUUID);
             }
             indexTag.remove(player.getGameProfile().getName());
@@ -1251,18 +1269,13 @@ public class trulybestfriends {
             }
             for (Path petFile : petFiles) Files.deleteIfExists(petFile);
             removeMissingPetsFromTeams(ownerDir);
+            PetTeamData.invalidate(ownerDir);
             PetSnapshotOwners.removeAll(petUUIDs);
 
-            PetHealingManager.clearAll(petUUIDs);
             localSyncCandidates.removeIf(candidate -> petUUIDs.contains(candidate.entityUUID()));
             for (UUID petUUID : petUUIDs) {
-                pendingPetSaves.remove(petUUID);
-                PetPresenceProbe.cancel(petUUID);
-                ReviveProtection.remove(petUUID);
-                trackedPetUUIDs.remove(petUUID);
+                clearPetRuntimeState(petUUID);
                 forcedTrackingOwners.remove(petUUID);
-                forgetPetCaches(petUUID);
-                FtbTeamsCompat.forgetPet(petUUID);
             }
             indexCache.values().forEach(uuids -> uuids.removeAll(petUUIDs));
             indexCache.entrySet().removeIf(entry -> entry.getValue().isEmpty());
@@ -1279,10 +1292,8 @@ public class trulybestfriends {
             if (!playerTag.contains(typeKey, Tag.TAG_COMPOUND)) continue;
             CompoundTag typeTag = playerTag.getCompound(typeKey);
             for (String uuidString : typeTag.getAllKeys()) {
-                try {
-                    destination.add(UUID.fromString(uuidString));
-                } catch (IllegalArgumentException ignored) {
-                }
+                UUID parsed = TbfOwnerTag.parse(uuidString);
+                if (parsed != null) destination.add(parsed);
             }
         }
     }
@@ -1310,11 +1321,20 @@ public class trulybestfriends {
      * （例如使用非标准归属字段的模组实体）。
      */
     public static boolean isKnownPlayer(net.minecraft.server.MinecraftServer server, UUID uuid) {
-        if (server.getPlayerList().getPlayer(uuid) != null) return true;
+        if (uuid == null) return false;
+        if (knownPlayerUUIDs.contains(uuid)) return true;
+        if (server.getPlayerList().getPlayer(uuid) != null) {
+            knownPlayerUUIDs.add(uuid);
+            return true;
+        }
         Path playerData = server.getWorldPath(LevelResource.ROOT)
                 .resolve("playerdata")
                 .resolve(uuid + ".dat");
-        return Files.exists(playerData);
+        if (Files.exists(playerData)) {
+            knownPlayerUUIDs.add(uuid);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1334,13 +1354,16 @@ public class trulybestfriends {
         // 处理。此处返回 null 会让所有追踪入口点
         // 跳过子部件。
         if (entity instanceof PartEntity<?>) return null;
-        UUID forcedOwner = forcedTrackingOwners.get(entity.getUUID());
+        UUID entityUUID = entity.getUUID();
+        UUID forcedOwner = forcedTrackingOwners.get(entityUUID);
         if (forcedOwner != null) return forcedOwner;
-        UUID reportedOwner = getEntityOwnerUUID(entity);
-        if (reportedOwner != null) return reportedOwner;
-        // 实体自己说不清归属时，用磁盘快照的存放目录兜底：认领无主友好生物时不写生物 NBT
-        // （setOwnerUUID 只覆盖带 Owner 字段的实体），归属只落在 <玩家UUID>/<宠物UUID>.nbt 里。
-        return PetSnapshotOwners.ownerOf(entity.getUUID());
+        if (entity instanceof OwnableEntity ownable) {
+            UUID ownableOwner = ownable.getOwnerUUID();
+            if (ownableOwner != null) return ownableOwner;
+        }
+        UUID snapshotOwner = PetSnapshotOwners.ownerOf(entityUUID);
+        if (snapshotOwner != null) return snapshotOwner;
+        return getEntityOwnerUUID(entity);
     }
 
     /**
@@ -1355,6 +1378,14 @@ public class trulybestfriends {
         if (entity instanceof OwnableEntity ownable) {
             UUID ownerUUID = ownable.getOwnerUUID();
             if (ownerUUID != null) return ownerUUID;
+            if (entity.getClass().getName().startsWith("net.minecraft.")) return null;
+        }
+        UUID entityUUID = entity.getUUID();
+        long now = System.nanoTime();
+        Long cachedExpiry = ownerlessEntityCache.get(entityUUID);
+        if (cachedExpiry != null) {
+            if (now < cachedExpiry) return null;
+            ownerlessEntityCache.remove(entityUUID, cachedExpiry);
         }
         CompoundTag nbt;
         try {
@@ -1370,7 +1401,12 @@ public class trulybestfriends {
         UUID ownRecord = TbfOwnerTag.read(nbt);
         if (ownRecord != null) return ownRecord;
         // 兼容性：从配置的顶层或嵌套 NBT 路径读取归属。
-        return OwnerNbtResolver.resolve(nbt, Config.ownerNbtPaths);
+        UUID resolved = OwnerNbtResolver.resolve(nbt, Config.ownerNbtPaths);
+        if (resolved == null) {
+            if (ownerlessEntityCache.size() > OWNERLESS_CACHE_MAX_SIZE) ownerlessEntityCache.clear();
+            ownerlessEntityCache.put(entityUUID, now + OWNERLESS_CACHE_TTL_NANOS);
+        }
+        return resolved;
     }
 
     /**
@@ -1438,20 +1474,28 @@ public class trulybestfriends {
                 .orElse(ownerUUID.toString());
     }
 
-    private static void removePetTracking(Path modDir, UUID petUUID) throws IOException {
-        Files.createDirectories(modDir);
+    private static boolean modifyPetIndexFile(Path modDir, boolean createIfMissing,
+                                              java.util.function.Predicate<CompoundTag> mutator) throws IOException {
         File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
+        if (!createIfMissing && !indexFile.exists()) return false;
+        if (createIfMissing) Files.createDirectories(modDir);
         CompoundTag indexTag = indexFile.exists() ? NbtFileIO.readCompressed(indexFile) : new CompoundTag();
-        removePetIndexEntry(indexTag, petUUID);
-        boolean blacklisted = ForcedTrackingWhitelist.applyRemovalBlacklistPolicy(indexTag, petUUID);
-        NbtFileIO.writeCompressed(indexTag, indexFile);
-        forcedTrackingOwners.remove(petUUID);
-        if (blacklisted) blacklistedPetUUIDs.add(petUUID);
-        else blacklistedPetUUIDs.remove(petUUID);
+        if (mutator.test(indexTag)) {
+            NbtFileIO.writeCompressed(indexTag, indexFile);
+        }
+        return true;
     }
 
-    private static void deletePetFiles(Path modDir, UUID petUUID) throws IOException {
-        PetClearOnDeath.deletePetFiles(modDir, petUUID, null, null);
+    private static void removePetTracking(Path modDir, UUID petUUID) throws IOException {
+        boolean[] blacklisted = {false};
+        modifyPetIndexFile(modDir, true, indexTag -> {
+            PetClearOnDeath.removePetIndexEntry(indexTag, petUUID, indexCache);
+            blacklisted[0] = ForcedTrackingWhitelist.applyRemovalBlacklistPolicy(indexTag, petUUID);
+            return true;
+        });
+        forcedTrackingOwners.remove(petUUID);
+        if (blacklisted[0]) blacklistedPetUUIDs.add(petUUID);
+        else blacklistedPetUUIDs.remove(petUUID);
     }
 
     private static void removePetFromTeam(Path ownerDir, UUID petUUID) {
@@ -1471,81 +1515,55 @@ public class trulybestfriends {
         }
     }
 
-    private static void removeBlacklistEntry(CompoundTag indexTag, UUID petUUID) {
-        PetIndexBlacklist.remove(indexTag, petUUID);
+    private static boolean removeBlacklistEntry(CompoundTag indexTag, UUID petUUID) {
+        boolean changed = PetIndexBlacklist.remove(indexTag, petUUID);
         blacklistedPetUUIDs.remove(petUUID);
-    }
-
-    private static boolean removePetIndexEntry(CompoundTag indexTag, UUID petUUID) {
-        String uuid = petUUID.toString();
-        boolean changed = false;
-        for (String playerName : new ArrayList<>(indexTag.getAllKeys())) {
-            if (BLACKLISTED_UUIDS_KEY.equals(playerName)
-                    || ForcedTrackingWhitelist.KEY.equals(playerName)) continue;
-            if (!indexTag.contains(playerName, Tag.TAG_COMPOUND)) continue;
-            CompoundTag playerTag = indexTag.getCompound(playerName);
-            for (String typeKey : new ArrayList<>(playerTag.getAllKeys())) {
-                if (!playerTag.contains(typeKey, Tag.TAG_COMPOUND)) continue;
-                CompoundTag typeTag = playerTag.getCompound(typeKey);
-                if (typeTag.contains(uuid, Tag.TAG_COMPOUND)) {
-                    typeTag.remove(uuid);
-                    changed = true;
-                    List<UUID> cached = indexCache.get(typeKey);
-                    if (cached != null) cached.remove(petUUID);
-                }
-                if (typeTag.isEmpty()) playerTag.remove(typeKey);
-                else playerTag.put(typeKey, typeTag);
-            }
-            if (playerTag.isEmpty()) indexTag.remove(playerName);
-            else indexTag.put(playerName, playerTag);
-        }
         return changed;
     }
 
     public static void updatePetRecalledState(ServerLevel level, UUID petUUID, boolean recalled) {
-        File indexFile = PetIOUtil.getModDir(level).resolve(PETS_INDEX_FILE).toFile();
-        if (!indexFile.exists()) return;
+        if (petUUID != null) updatePetRecalledStates(level, Map.of(petUUID, recalled));
+    }
 
+    /** 批量更新宠物索引中的 Recalled 标记，仅读写一次 pets_index.nbt。 */
+    public static void updatePetRecalledStates(ServerLevel level, Map<UUID, Boolean> updates) {
+        if (updates == null || updates.isEmpty()) return;
         try {
-            CompoundTag indexTag = NbtFileIO.readCompressed(indexFile);
-            CompoundTag state = PetIndexState.find(indexTag, petUUID);
-            if (state != null && PetIndexState.setRecalled(state, recalled)) {
-                NbtFileIO.writeCompressed(indexTag, indexFile);
-            }
+            modifyPetIndexFile(PetIOUtil.getModDir(level), false, indexTag -> {
+                boolean changed = false;
+                for (Map.Entry<UUID, Boolean> entry : updates.entrySet()) {
+                    CompoundTag state = PetIndexState.find(indexTag, entry.getKey());
+                    if (state != null) {
+                        changed |= PetIndexState.setRecalled(state, Boolean.TRUE.equals(entry.getValue()));
+                    }
+                }
+                return changed;
+            });
         } catch (IOException e) {
-            LOGGER.error("Failed to update recalled state in pet index for {}: {}", petUUID, e.getMessage());
+            LOGGER.error("Failed to batch update recalled states in pet index: {}", e.getMessage());
         }
     }
 
     public static boolean isPetRideable(ServerLevel level, UUID petUUID) {
-        return getRideablePetUUIDs(level).contains(petUUID);
+        if (petUUID == null) return false;
+        loadPetIndex(level);
+        return rideablePetUUIDs.contains(petUUID);
     }
 
     public static Set<UUID> getRideablePetUUIDs(ServerLevel level) {
-        File indexFile = PetIOUtil.getModDir(level).resolve(PETS_INDEX_FILE).toFile();
-        if (!indexFile.exists()) return Set.of();
-        try {
-            Set<UUID> rideable = new HashSet<>();
-            PetIndexState.visit(NbtFileIO.readCompressed(indexFile), (uuid, state) -> {
-                if (state.getBoolean("Rideable")) rideable.add(uuid);
-                return false;
-            });
-            return rideable;
-        } catch (IOException e) {
-            LOGGER.error("Failed to read rideable pet states: {}", e.getMessage());
-            return Set.of();
-        }
+        loadPetIndex(level);
+        return Set.copyOf(rideablePetUUIDs);
     }
 
     private static void updatePetRideableState(ServerLevel level, UUID petUUID) {
-        File indexFile = PetIOUtil.getModDir(level).resolve(PETS_INDEX_FILE).toFile();
-        if (!indexFile.exists()) return;
+        if (petUUID == null) return;
+        loadPetIndex(level);
+        if (!rideablePetUUIDs.add(petUUID)) return;
         try {
-            CompoundTag indexTag = NbtFileIO.readCompressed(indexFile);
-            CompoundTag state = PetIndexState.find(indexTag, petUUID);
-            if (state != null && PetIndexState.setRideable(state)) {
-                NbtFileIO.writeCompressed(indexTag, indexFile);
-            }
+            modifyPetIndexFile(PetIOUtil.getModDir(level), false, indexTag -> {
+                CompoundTag state = PetIndexState.find(indexTag, petUUID);
+                return state != null && PetIndexState.setRideable(state);
+            });
         } catch (IOException e) {
             LOGGER.error("Failed to update rideable state for {}: {}", petUUID, e.getMessage());
         }
@@ -1553,16 +1571,13 @@ public class trulybestfriends {
 
     private static void updatePetIndexEntry(Path modDir, String playerName, String typeKey,
                                             UUID petUUID, boolean recalled) throws IOException {
-        File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
-        CompoundTag indexTag = indexFile.exists() ? NbtFileIO.readCompressed(indexFile) : new CompoundTag();
-        if (putPetIndexEntry(indexTag, playerName, typeKey, petUUID, recalled)) {
-            NbtFileIO.writeCompressed(indexTag, indexFile);
-        }
+        modifyPetIndexFile(modDir, true, indexTag ->
+                putPetIndexEntry(indexTag, playerName, typeKey, petUUID, recalled));
     }
 
     private static boolean putPetIndexEntry(CompoundTag indexTag, String playerName, String typeKey,
                                             UUID petUUID, boolean recalled) {
-        removeBlacklistEntry(indexTag, petUUID);
+        boolean blacklistChanged = removeBlacklistEntry(indexTag, petUUID);
         String uuid = petUUID.toString();
         CompoundTag playerTag = indexTag.getCompound(playerName);
         CompoundTag typeTag = playerTag.getCompound(typeKey);
@@ -1571,13 +1586,16 @@ public class trulybestfriends {
         if (alreadyInPlace) {
             state = typeTag.getCompound(uuid);
         } else {
-            removePetIndexEntry(indexTag, petUUID);
+            CompoundTag existingState = PetIndexState.find(indexTag, petUUID);
+            CompoundTag preservedState = existingState != null ? existingState.copy() : null;
+            PetClearOnDeath.removePetIndexEntry(indexTag, petUUID, indexCache);
             playerTag = indexTag.getCompound(playerName);
             typeTag = playerTag.getCompound(typeKey);
-            state = new CompoundTag();
+            state = preservedState != null ? preservedState : new CompoundTag();
         }
 
-        if (!PetIndexState.setRecalled(state, recalled)) return false;
+        boolean stateChanged = PetIndexState.setRecalled(state, recalled);
+        if (alreadyInPlace && !stateChanged && !blacklistChanged) return false;
         typeTag.put(uuid, state);
         playerTag.put(typeKey, typeTag);
         indexTag.put(playerName, playerTag);
@@ -1610,19 +1628,21 @@ public class trulybestfriends {
             UUID petUUID = pet.getUUID();
             updatePetIndexEntry(modDir, resolvePlayerName(level, ownerUUID), typeKey, petUUID, false);
             trackedPetUUIDs.add(petUUID);
+            loadedTrackedPets.put(petUUID, level);
+            FtbTeamsCompat.rememberPet(modDir, petUUID, ownerUUID);
         } catch (IOException e) {
             LOGGER.error("Failed to update pet index for {}: {}", pet.getUUID(), e.getMessage());
         }
     }
 
-    private boolean registerUntrackedOwnedPet(Entity entity, UUID ownerUUID, ServerLevel level) {
-        if (entity instanceof LivingEntity living && !isAliveForSync(living)) return false;
+    private boolean registerUntrackedOwnedPet(Entity entity, UUID ownerUUID, ServerLevel level, boolean requireAlive) {
+        if (requireAlive && entity instanceof LivingEntity living && !isAliveForSync(living)) return false;
         if (trackedPetUUIDs.contains(entity.getUUID())) return false;
         if (isPetUUIDBlacklisted(level, entity.getUUID())) return false;
         if (!isKnownPlayer(level.getServer(), ownerUUID)) return false;
 
-        ResourceLocation entityType = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
-        if (entityType != null && Config.isAutoRegisterBlacklisted(entityType.toString())) return false;
+        String typeKey = entityTypeKey(entity);
+        if (typeKey != null && Config.isAutoRegisterBlacklisted(typeKey)) return false;
 
         if (countOwnerPets(level, ownerUUID) >= Config.maxPets) return false;
         updatePetIndex(entity, ownerUUID);
@@ -1631,51 +1651,50 @@ public class trulybestfriends {
 
     private Optional<PendingRemoval> findPendingRemoval(UUID ownerUUID, UUID petUUID) {
         return pendingRemovals.stream()
-                .filter(pending -> pending.ownerUUID().equals(ownerUUID) && pending.petUUID().equals(petUUID))
+                .filter(pending -> pending.ownerUUID.equals(ownerUUID) && pending.petUUID.equals(petUUID))
                 .findFirst();
     }
 
     private static void removePendingRemoval(PendingRemoval pendingRemoval) {
         if (pendingRemovals.remove(pendingRemoval)) {
-            releaseForcedChunk(pendingRemoval.level(), pendingRemoval.chunkX(), pendingRemoval.chunkZ());
+            releaseForcedChunk(pendingRemoval.level, pendingRemoval.chunkX, pendingRemoval.chunkZ);
+        }
+    }
+
+    private static void removePendingRemovalsIf(java.util.function.Predicate<PendingRemoval> filter) {
+        for (PendingRemoval pending : new ArrayList<>(pendingRemovals)) {
+            if (filter.test(pending)) removePendingRemoval(pending);
         }
     }
 
     private static void removePendingRemovals(UUID ownerUUID, UUID petUUID) {
-        for (PendingRemoval pending : new ArrayList<>(pendingRemovals)) {
-            if (pending.ownerUUID().equals(ownerUUID) && pending.petUUID().equals(petUUID)) {
-                removePendingRemoval(pending);
-            }
-        }
+        removePendingRemovalsIf(pending -> pending.ownerUUID.equals(ownerUUID) && pending.petUUID.equals(petUUID));
     }
 
     private static void removePendingRemovalsForPet(UUID petUUID) {
-        for (PendingRemoval pending : new ArrayList<>(pendingRemovals)) {
-            if (pending.petUUID().equals(petUUID)) {
-                removePendingRemoval(pending);
-            }
-        }
+        removePendingRemovalsIf(pending -> pending.petUUID.equals(petUUID));
     }
 
     private void processPendingRemovals(MinecraftServer server) {
+        if (pendingRemovals.isEmpty()) return;
         for (PendingRemoval pending : new ArrayList<>(pendingRemovals)) {
-            if (pending.level().getServer() != server) {
+            if (pending.level.getServer() != server) {
                 removePendingRemoval(pending);
                 continue;
             }
 
-            Entity loaded = pending.level().getEntity(pending.petUUID());
+            Entity loaded = pending.level.getEntity(pending.petUUID);
             if (loaded != null) {
-                if (isOwnedBy(loaded, pending.ownerUUID())
-                        && discardIfRecalled(loaded, pending.level())) {
+                if (isOwnedBy(loaded, pending.ownerUUID)
+                        && discardIfRecalled(loaded, pending.level, pending.ownerUUID)) {
                     continue;
                 }
                 if (!pendingRemovals.contains(pending)) continue;
             }
-            if (pending.level().getGameTime() < pending.expiresAtTick) continue;
+            if (pending.level.getGameTime() < pending.expiresAtTick) continue;
 
-            File nbtFile = PetIOUtil.getOwnerDir(pending.level(), pending.ownerUUID())
-                    .resolve(pending.petUUID() + ".nbt")
+            File nbtFile = PetIOUtil.getOwnerDir(pending.level, pending.ownerUUID)
+                    .resolve(pending.petUUID + ".nbt")
                     .toFile();
             try {
                 if (nbtFile.exists()) {
@@ -1683,26 +1702,23 @@ public class trulybestfriends {
                     if (nbt.getBoolean("Recalled")) {
                         nbt.remove("Recalled");
                         NbtFileIO.writeCompressed(nbt, nbtFile);
-                        updatePetRecalledState(pending.level(), pending.petUUID(), false);
+                        updatePetRecalledState(pending.level, pending.petUUID, false);
                     }
                 }
                 removePendingRemoval(pending);
-                ServerPlayer player = server.getPlayerList().getPlayer(pending.ownerUUID());
+                ServerPlayer player = server.getPlayerList().getPlayer(pending.ownerUUID);
                 if (player != null) {
-                    PetWarningPacket.send(player, 3, pending.petUUID());
+                    PetWarningPacket.send(player, 3, pending.petUUID);
                 }
             } catch (IOException e) {
-                pending.expiresAtTick = pending.level().getGameTime() + PENDING_REMOVAL_TIMEOUT_TICKS;
+                pending.expiresAtTick = pending.level.getGameTime() + PENDING_REMOVAL_TIMEOUT_TICKS;
                 LOGGER.error("Failed to roll back timed-out recall for {}: {}",
-                        pending.petUUID(), e.getMessage());
+                        pending.petUUID, e.getMessage());
             }
         }
     }
 
-    private boolean discardIfRecalled(Entity entity, ServerLevel level) {
-        UUID ownerUUID = getCompatOwnerUUID(entity);
-        if (ownerUUID == null) return false;
-
+    private boolean discardIfRecalled(Entity entity, ServerLevel level, UUID ownerUUID) {
         UUID petUUID = entity.getUUID();
         Path ownerDir = PetIOUtil.getOwnerDir(level, ownerUUID);
         File nbtFile = ownerDir.resolve(petUUID + ".nbt").toFile();
@@ -1729,67 +1745,68 @@ public class trulybestfriends {
         }
     }
 
-    public static synchronized Map<String, List<UUID>> loadPetIndex(ServerLevel level) {
+    public static Map<String, List<UUID>> loadPetIndex(ServerLevel level) {
         if (petIndexLoaded) return indexCache;
+        synchronized (trulybestfriends.class) {
+            if (petIndexLoaded) return indexCache;
 
-        try {
-            Path modDir = PetIOUtil.getModDir(level);
-            // 归属兜底映射跟着索引一起只载入一次；之后由快照写入 / 删除增量维护。
-            PetSnapshotOwners.reload(modDir);
-            File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
+            try {
+                Path modDir = PetIOUtil.getModDir(level);
+                // 归属兜底映射跟着索引一起只载入一次；之后由快照写入 / 删除增量维护。
+                PetSnapshotOwners.reload(modDir);
+                rideablePetUUIDs.clear();
+                File indexFile = modDir.resolve(PETS_INDEX_FILE).toFile();
 
-            if (indexFile.exists()) {
-                CompoundTag indexTag = NbtFileIO.readCompressed(indexFile);
-                ListTag blacklist = indexTag.getList(BLACKLISTED_UUIDS_KEY, Tag.TAG_STRING);
-                for (int i = 0; i < blacklist.size(); i++) {
-                    try {
-                        blacklistedPetUUIDs.add(UUID.fromString(blacklist.getString(i)));
-                    } catch (IllegalArgumentException e) {
-                        LOGGER.warn("Invalid UUID in pet blacklist: {}", blacklist.getString(i));
+                if (indexFile.exists()) {
+                    CompoundTag indexTag = NbtFileIO.readCompressed(indexFile);
+                    ListTag blacklist = indexTag.getList(BLACKLISTED_UUIDS_KEY, Tag.TAG_STRING);
+                    for (int i = 0; i < blacklist.size(); i++) {
+                        try {
+                            blacklistedPetUUIDs.add(UUID.fromString(blacklist.getString(i)));
+                        } catch (IllegalArgumentException e) {
+                            LOGGER.warn("Invalid UUID in pet blacklist: {}", blacklist.getString(i));
+                        }
                     }
-                }
-                Map<UUID, UUID> loadedForcedOwners = ForcedTrackingWhitelist.readAll(indexTag);
-                loadedForcedOwners.keySet().removeAll(blacklistedPetUUIDs);
-                forcedTrackingOwners.putAll(loadedForcedOwners);
-                trackedPetUUIDs.addAll(forcedTrackingOwners.keySet());
-                for (String playerName : indexTag.getAllKeys()) {
-                    if (BLACKLISTED_UUIDS_KEY.equals(playerName)
-                            || ForcedTrackingWhitelist.KEY.equals(playerName)) continue;
-                    if (!indexTag.contains(playerName, Tag.TAG_COMPOUND)) continue;
-                    CompoundTag playerTag = indexTag.getCompound(playerName);
-                    for (String typeKey : playerTag.getAllKeys()) {
-                        if (!playerTag.contains(typeKey, Tag.TAG_COMPOUND)) continue;
-                        CompoundTag typeTag = playerTag.getCompound(typeKey);
-                        List<UUID> uuids = indexCache.computeIfAbsent(typeKey, ignored -> new ArrayList<>());
-                        for (String uuidString : typeTag.getAllKeys()) {
-                            if (!typeTag.contains(uuidString, Tag.TAG_COMPOUND)) continue;
-                            try {
-                                UUID uuid = UUID.fromString(uuidString);
-                                if (!uuids.contains(uuid)) uuids.add(uuid);
-                                trackedPetUUIDs.add(uuid);
-                            } catch (IllegalArgumentException e) {
-                                LOGGER.warn("Invalid UUID in pet index: {}", uuidString);
+                    Map<UUID, UUID> loadedForcedOwners = ForcedTrackingWhitelist.readAll(indexTag);
+                    loadedForcedOwners.keySet().removeAll(blacklistedPetUUIDs);
+                    forcedTrackingOwners.putAll(loadedForcedOwners);
+                    trackedPetUUIDs.addAll(forcedTrackingOwners.keySet());
+                    Map<String, Set<UUID>> seenByType = new HashMap<>();
+                    for (String playerName : indexTag.getAllKeys()) {
+                        if (BLACKLISTED_UUIDS_KEY.equals(playerName)
+                                || ForcedTrackingWhitelist.KEY.equals(playerName)) continue;
+                        if (!indexTag.contains(playerName, Tag.TAG_COMPOUND)) continue;
+                        CompoundTag playerTag = indexTag.getCompound(playerName);
+                        for (String typeKey : playerTag.getAllKeys()) {
+                            if (!playerTag.contains(typeKey, Tag.TAG_COMPOUND)) continue;
+                            CompoundTag typeTag = playerTag.getCompound(typeKey);
+                            List<UUID> uuids = indexCache.computeIfAbsent(typeKey, ignored -> new ArrayList<>());
+                            Set<UUID> seen = seenByType.computeIfAbsent(typeKey, ignored -> new HashSet<>(uuids));
+                            for (String uuidString : typeTag.getAllKeys()) {
+                                if (!typeTag.contains(uuidString, Tag.TAG_COMPOUND)) continue;
+                                try {
+                                    UUID uuid = UUID.fromString(uuidString);
+                                    if (seen.add(uuid)) uuids.add(uuid);
+                                    trackedPetUUIDs.add(uuid);
+                                    if (typeTag.getCompound(uuidString).getBoolean("Rideable")) {
+                                        rideablePetUUIDs.add(uuid);
+                                    }
+                                } catch (IllegalArgumentException e) {
+                                    LOGGER.warn("Invalid UUID in pet index: {}", uuidString);
+                                }
                             }
                         }
                     }
                 }
+            } catch (IOException e) {
+                LOGGER.error("Failed to load pet index: {}", e.getMessage());
             }
-        } catch (IOException e) {
-            LOGGER.error("Failed to load pet index: {}", e.getMessage());
+            petIndexLoaded = true;
+            return indexCache;
         }
-        petIndexLoaded = true;
-        return indexCache;
     }
 
-    private static boolean isLoadedOwnedPet(ServerPlayer player, UUID petUUID) {
-        return PetIOUtil.findEntity(player.getServer(), petUUID,
-                entity -> isOwnedBy(entity, player.getUUID())) != null;
-    }
-
-    private boolean discardIfStoredDead(Entity entity, ServerLevel level) {
-        UUID ownerUUID = getCompatOwnerUUID(entity);
-        if (ownerUUID == null) return false;
-
+    private boolean discardIfStoredDead(Entity entity, ServerLevel level, UUID ownerUUID) {
         UUID petUUID = entity.getUUID();
         File nbtFile = PetIOUtil.getOwnerDir(level, ownerUUID).resolve(petUUID + ".nbt").toFile();
         if (!nbtFile.exists()) return false;
@@ -1833,46 +1850,39 @@ public class trulybestfriends {
     }
 
     private void syncTrackedPets(MinecraftServer server) {
-        // 性能模式只需刷新已追踪的宠物；按 UUID 查询，避免遍历所有已加载实体。
-        for (UUID petUUID : new ArrayList<>(trackedPetUUIDs)) {
-            Entity entity = PetIOUtil.findEntity(server, petUUID);
-            if (!(entity instanceof LivingEntity living) || !isAliveForSync(living)) continue;
+        // 性能模式仅刷新当前已加载的已追踪宠物，避免对所有历史宠物遍历全维度。
+        if (loadedTrackedPets.isEmpty()) return;
+        for (Map.Entry<UUID, ServerLevel> entry : loadedTrackedPets.entrySet()) {
+            UUID petUUID = entry.getKey();
+            ServerLevel level = entry.getValue();
+            if (level == null || level.getServer() != server) {
+                loadedTrackedPets.remove(petUUID, level);
+                continue;
+            }
+            Entity entity = level.getEntity(petUUID);
+            if (!(entity instanceof LivingEntity living) || entity.isRemoved()) {
+                loadedTrackedPets.remove(petUUID, level);
+                continue;
+            }
+            if (!isAliveForSync(living)) continue;
             UUID ownerUUID = getCompatOwnerUUID(living);
-            if (ownerUUID != null) savePetData(ownerUUID, living, (ServerLevel) living.level());
+            if (ownerUUID != null) savePetData(ownerUUID, living, level);
         }
     }
 
     private void collectLocalSyncCandidates(MinecraftServer server) {
-        Map<ServerLevel, Set<ChunkPos>> chunksByLevel = new HashMap<>();
+        Set<UUID> seenInScan = null;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (!hasTrulyBestFriendsAdvancement(server, player)) continue;
 
             ServerLevel level = player.serverLevel();
-            ChunkPos center = player.chunkPosition();
-            Set<ChunkPos> chunks = chunksByLevel.computeIfAbsent(level, ignored -> new HashSet<>());
-            for (int x = center.x - LOCAL_SYNC_CHUNK_RADIUS; x <= center.x + LOCAL_SYNC_CHUNK_RADIUS; x++) {
-                for (int z = center.z - LOCAL_SYNC_CHUNK_RADIUS; z <= center.z + LOCAL_SYNC_CHUNK_RADIUS; z++) {
-                    chunks.add(new ChunkPos(x, z));
-                }
-            }
-        }
-
-        for (Map.Entry<ServerLevel, Set<ChunkPos>> entry : chunksByLevel.entrySet()) {
-            ServerLevel level = entry.getKey();
             ResourceKey<Level> dimension = level.dimension();
-            for (ChunkPos chunk : entry.getValue()) {
-                AABB area = new AABB(
-                        new BlockPos(chunk.getMinBlockX(), levelMinY(level), chunk.getMinBlockZ()),
-                        new BlockPos(chunk.getMaxBlockX(), levelMaxY(level), chunk.getMaxBlockZ()));
-                for (Entity entity : level.getEntities(null, area)) {
-                    // 在此处预过滤，而不是在 processLocalSyncCandidates 中：
-                    // 区块扫描会返回所有实体（物品、生物、弹射物），
-                    // 若把它们全部入队，就意味着每个都会在下一 tick 被重新解析
-                    // 并拒绝。只有真正可能成为宠物的实体
-                    // 才值得入队。
-                    if (!isPetSyncCandidate(entity)) continue;
-                    localSyncCandidates.add(new LocalSyncCandidate(dimension, entity.getUUID()));
-                }
+            for (LivingEntity entity : level.getEntitiesOfClass(LivingEntity.class, localSyncArea(player, level))) {
+                UUID uuid = entity.getUUID();
+                if (seenInScan == null) seenInScan = new HashSet<>();
+                if (!seenInScan.add(uuid)) continue;
+                if (!isPetSyncCandidate(entity)) continue;
+                localSyncCandidates.add(new LocalSyncCandidate(dimension, uuid));
             }
         }
     }
@@ -1883,11 +1893,16 @@ public class trulybestfriends {
      * 否则 {@code clearOnDeathWhitelist} 实体在死后 20 tick 内会被重新注册为血量为 0 的残留记录。
      */
     static boolean isAliveForSync(LivingEntity living) {
-        return living != null && shouldSyncLivingState(living.isAlive(), living.isDeadOrDying());
+        return living != null && PetClearOnDeath.shouldSyncLivingState(living.isAlive(), living.isDeadOrDying());
     }
 
-    static boolean shouldSyncLivingState(boolean alive, boolean deadOrDying) {
-        return PetClearOnDeath.shouldSyncLivingState(alive, deadOrDying);
+    private static AABB localSyncArea(ServerPlayer player, ServerLevel level) {
+        ChunkPos center = player.chunkPosition();
+        int minX = (center.x - LOCAL_SYNC_CHUNK_RADIUS) << 4;
+        int minZ = (center.z - LOCAL_SYNC_CHUNK_RADIUS) << 4;
+        return new AABB(minX, level.getMinBuildHeight(), minZ,
+                minX + (LOCAL_SYNC_CHUNK_RADIUS * 2 + 1) * 16, level.getMaxBuildHeight(),
+                minZ + (LOCAL_SYNC_CHUNK_RADIUS * 2 + 1) * 16);
     }
 
     /**
@@ -1900,18 +1915,13 @@ public class trulybestfriends {
         if (!(entity instanceof LivingEntity living) || !isAliveForSync(living)) return false;
         if (entity instanceof PartEntity<?>) return false;
         if (trackedPetUUIDs.contains(entity.getUUID())) return true;
+        String typeKey = entityTypeKey(entity);
+        if (typeKey != null && Config.isAutoRegisterBlacklisted(typeKey)) return false;
         return getCompatOwnerUUID(entity) != null;
     }
 
-    private int levelMinY(ServerLevel level) {
-        return level.getMinBuildHeight();
-    }
-
-    private int levelMaxY(ServerLevel level) {
-        return level.getMaxBuildHeight() - 1;
-    }
-
     private void processLocalSyncCandidates(MinecraftServer server) {
+        if (localSyncCandidates.isEmpty()) return;
         for (LocalSyncCandidate candidate : new ArrayList<>(localSyncCandidates)) {
             localSyncCandidates.remove(candidate);
             ServerLevel level = server.getLevel(candidate.dimension());
@@ -1927,7 +1937,7 @@ public class trulybestfriends {
         if (entity instanceof LivingEntity living && !isAliveForSync(living)) return;
         UUID ownerUUID = getCompatOwnerUUID(entity);
         if (ownerUUID != null) {
-            if (!trackedPetUUIDs.contains(entity.getUUID()) && !registerUntrackedOwnedPet(entity, ownerUUID, level)) return;
+            if (!trackedPetUUIDs.contains(entity.getUUID()) && !registerUntrackedOwnedPet(entity, ownerUUID, level, true)) return;
             savePetData(ownerUUID, entity, level);
         }
     }
@@ -1971,34 +1981,30 @@ public class trulybestfriends {
     private void recallPetsForBoss(ServerPlayer player, int limit, Set<UUID> teamMembers) {
         ServerLevel level = player.serverLevel();
         List<LivingEntity> candidates = new ArrayList<>();
-        ChunkPos center = player.chunkPosition();
-        for (int x = center.x - LOCAL_SYNC_CHUNK_RADIUS; x <= center.x + LOCAL_SYNC_CHUNK_RADIUS; x++) {
-            for (int z = center.z - LOCAL_SYNC_CHUNK_RADIUS; z <= center.z + LOCAL_SYNC_CHUNK_RADIUS; z++) {
-                if (!level.hasChunk(x, z)) continue;
-                AABB area = new AABB(
-                        x << 4, level.getMinBuildHeight(), z << 4,
-                        (x << 4) + 16, level.getMaxBuildHeight(), (z << 4) + 16);
-                for (Entity entity : level.getEntities(null, area)) {
-                    if (entity instanceof LivingEntity living && living.isAlive()
-                            && trackedPetUUIDs.contains(living.getUUID())
-                            && isOwnedBy(living, player.getUUID())
-                            && !teamMembers.contains(living.getUUID())
-                            && living.getFirstPassenger() == null) {
-                        candidates.add(living);
-                    }
-                }
+        for (LivingEntity living : level.getEntitiesOfClass(LivingEntity.class, localSyncArea(player, level))) {
+            if (living.isAlive()
+                    && trackedPetUUIDs.contains(living.getUUID())
+                    && isOwnedBy(living, player.getUUID())
+                    && !teamMembers.contains(living.getUUID())
+                    && living.getFirstPassenger() == null) {
+                candidates.add(living);
             }
         }
         if (candidates.size() <= limit) return;
         Collections.shuffle(candidates);
         int toRecall = candidates.size() - limit;
         List<Component> recalledNames = new ArrayList<>();
+        Map<UUID, Boolean> indexUpdates = new HashMap<>();
         for (int i = 0; i < toRecall; i++) {
             LivingEntity pet = candidates.get(i);
             Component name = pet.getDisplayName().copy();
             if (recallLoadedPetForBoss(player, pet, level)) {
                 recalledNames.add(name);
+                indexUpdates.put(pet.getUUID(), Boolean.TRUE);
             }
+        }
+        if (!indexUpdates.isEmpty()) {
+            updatePetRecalledStates(level, indexUpdates);
         }
         if (!recalledNames.isEmpty()) {
             player.displayClientMessage(Component.translatable(
@@ -2009,7 +2015,7 @@ public class trulybestfriends {
     private boolean recallLoadedPetForBoss(ServerPlayer owner, LivingEntity pet, ServerLevel level) {
         pet.ejectPassengers();
         pet.stopRiding();
-        if (!RecallPetPacket.savePetToDisk(owner.getUUID(), pet, level)) return false;
+        if (!RecallPetPacket.savePetToDisk(owner.getUUID(), pet, level, true, false)) return false;
         ModularGolemsCompat.prepareForDiscard(pet, owner);
         pet.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
         pet.discard();
@@ -2058,12 +2064,14 @@ public class trulybestfriends {
     }
 
 	private int countOwnerPets(ServerLevel level, UUID ownerUUID) {
-		Path ownerDir = PetIOUtil.getOwnerDir(level, ownerUUID);
-		if (!Files.exists(ownerDir)) return 0;
-		try (var files = Files.list(ownerDir)) {
-			return (int) files.filter(PetIOUtil::isPetDataFile).count();
-		} catch (IOException e) {
-			return 0;
+		loadPetIndex(level);
+		Set<UUID> diskPets = PetSnapshotOwners.uuidsForOwner(ownerUUID);
+		int count = diskPets.size();
+		for (Map.Entry<UUID, PendingPetSave> entry : pendingPetSaves.entrySet()) {
+			if (ownerUUID.equals(entry.getValue().ownerUUID()) && !diskPets.contains(entry.getKey())) {
+				count++;
+			}
 		}
+		return count;
 	}
 }

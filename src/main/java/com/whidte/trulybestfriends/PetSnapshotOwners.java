@@ -28,22 +28,19 @@ import java.util.concurrent.ConcurrentHashMap;
 final class PetSnapshotOwners {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Map<UUID, UUID> OWNERS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Set<UUID>> BY_OWNER = new ConcurrentHashMap<>();
 
     private PetSnapshotOwners() {}
 
     /** 扫一遍数据目录重建映射；随宠物索引一起载入一次。 */
     static void reload(Path modDir) {
         OWNERS.clear();
+        BY_OWNER.clear();
         if (modDir == null || !Files.isDirectory(modDir)) return;
         try (var dirs = Files.list(modDir)) {
             for (Path ownerDir : dirs.filter(Files::isDirectory).toList()) {
-                UUID ownerUUID;
-                try {
-                    ownerUUID = UUID.fromString(ownerDir.getFileName().toString());
-                } catch (IllegalArgumentException ignored) {
-                    // 不是玩家目录，跳过。
-                    continue;
-                }
+                UUID ownerUUID = TbfOwnerTag.parse(ownerDir.getFileName().toString());
+                if (ownerUUID == null) continue; // 不是玩家目录，跳过。
                 indexOwnerDir(ownerDir, ownerUUID);
             }
         } catch (IOException e) {
@@ -56,12 +53,8 @@ final class PetSnapshotOwners {
             for (Path file : files.toList()) {
                 String fileName = file.getFileName().toString();
                 if (!PetIOUtil.isPetDataFileName(fileName)) continue;
-                try {
-                    UUID petUUID = UUID.fromString(fileName.substring(0, fileName.length() - 4));
-                    OWNERS.put(petUUID, ownerUUID);
-                } catch (IllegalArgumentException ignored) {
-                    // 文件名不是 UUID：交给删数据时的清理逻辑处理。
-                }
+                UUID petUUID = TbfOwnerTag.parse(fileName.substring(0, fileName.length() - 4));
+                if (petUUID != null) put(petUUID, ownerUUID);
             }
         } catch (IOException e) {
             LOGGER.warn("Failed to scan pet snapshot dir {}: {}", ownerDir, e.getMessage());
@@ -73,22 +66,43 @@ final class PetSnapshotOwners {
         return petUUID == null ? null : OWNERS.get(petUUID);
     }
 
+    /** 该玩家名下已记录的快照宠物 UUID 集合（只读视图，可能为空）。 */
+    static Set<UUID> uuidsForOwner(UUID ownerUUID) {
+        if (ownerUUID == null) return Set.of();
+        Set<UUID> set = BY_OWNER.get(ownerUUID);
+        return set == null ? Set.of() : set;
+    }
+
     /** 快照落盘后更新映射（归属变更时会被新主人覆盖）。 */
     static void put(UUID petUUID, UUID ownerUUID) {
         if (petUUID == null || ownerUUID == null) return;
-        OWNERS.put(petUUID, ownerUUID);
+        UUID previousOwner = OWNERS.put(petUUID, ownerUUID);
+        if (previousOwner != null && !previousOwner.equals(ownerUUID)) {
+            removeFromOwnerBucket(previousOwner, petUUID);
+        }
+        BY_OWNER.computeIfAbsent(ownerUUID, ignored -> ConcurrentHashMap.newKeySet()).add(petUUID);
     }
 
     /** 快照被删除后清掉映射。 */
     static void remove(UUID petUUID) {
-        if (petUUID != null) OWNERS.remove(petUUID);
+        if (petUUID == null) return;
+        UUID ownerUUID = OWNERS.remove(petUUID);
+        if (ownerUUID != null) removeFromOwnerBucket(ownerUUID, petUUID);
+    }
+
+    private static void removeFromOwnerBucket(UUID ownerUUID, UUID petUUID) {
+        BY_OWNER.computeIfPresent(ownerUUID, (ignored, set) -> {
+            set.remove(petUUID);
+            return set.isEmpty() ? null : set;
+        });
     }
 
     static void removeAll(Set<UUID> petUUIDs) {
-        if (petUUIDs != null) petUUIDs.forEach(OWNERS::remove);
+        if (petUUIDs != null) petUUIDs.forEach(PetSnapshotOwners::remove);
     }
 
     static void clear() {
         OWNERS.clear();
+        BY_OWNER.clear();
     }
 }

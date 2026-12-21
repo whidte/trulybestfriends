@@ -33,22 +33,43 @@ public final class AreaRecallKeyHandler {
             InputConstants.UNKNOWN.getValue(),
             "key.categories.trulybestfriends");
 
+    private static final Component[] RANGE_LABELS = buildRangeLabels();
+
+    private static Component[] buildRangeLabels() {
+        Component[] labels = new Component[17];
+        for (int i = 1; i <= 16; i++) {
+            labels[i] = Component.literal(Integer.toString(i));
+        }
+        return labels;
+    }
+
     private enum State { IDLE, HOLDING }
 
     private static State state = State.IDLE;
     private static long pressStartMillis;
     private static int recallRange = Config.areaRecallDefaultRange;
-    private static String activePlayerKey;
+    private static java.util.UUID activePlayerUuid;
+    private static net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> activeDimension;
     private static boolean keyHeld;
 
     private AreaRecallKeyHandler() {}
 
+    /** 断开连接时清空仅客户端持有的按键与范围缓存。 */
+    public static void clear() {
+        state = State.IDLE;
+        pressStartMillis = 0L;
+        recallRange = Mth.clamp(Config.areaRecallDefaultRange, 1, 16);
+        activePlayerUuid = null;
+        activeDimension = null;
+        keyHeld = false;
+    }
+
     /** 当本处理器接管了该事件时返回 true（调用方应取消该事件）。 */
     public static boolean onKeyInput(int keyCode, int scanCode, int action) {
-        if (!matchesKey(keyCode, scanCode)) return false;
+        if (!AREA_RECALL_KEY.matches(keyCode, scanCode)) return false;
         if (action == GLFW.GLFW_PRESS) {
             keyHeld = true;
-            if (canBeginPress()) {
+            if (state == State.IDLE && SummonKeyHandler.canStartHold(Minecraft.getInstance())) {
                 beginPress();
                 return true;
             }
@@ -64,19 +85,8 @@ public final class AreaRecallKeyHandler {
         return false;
     }
 
-    private static boolean canBeginPress() {
-        Minecraft minecraft = Minecraft.getInstance();
-        return state == State.IDLE
-                && minecraft.player != null
-                && minecraft.getConnection() != null
-                && minecraft.screen == null;
-    }
-
     private static void beginPress() {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (state != State.IDLE || minecraft.player == null || minecraft.getConnection() == null
-                || minecraft.screen != null) return;
-        refreshPlayer(minecraft.player);
+        refreshPlayer(Minecraft.getInstance().player);
         // 每次按下都回到配置的默认半径，只有按住期间滚动滚轮才会改变它。
         recallRange = Mth.clamp(Config.areaRecallDefaultRange, 1, 16);
         pressStartMillis = Util.getMillis();
@@ -94,53 +104,18 @@ public final class AreaRecallKeyHandler {
     public static void tick() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null) {
-            state = State.IDLE;
-            activePlayerKey = null;
-            keyHeld = false;
+            clear();
             return;
         }
         refreshPlayer(minecraft.player);
-        // 按住期间玩家自己打开了别的界面：放弃本次操作。
-        if (state == State.HOLDING && minecraft.screen != null) {
-            state = State.IDLE;
-            return;
-        }
-        if (state == State.HOLDING && !keyHeld) {
+        if (state == State.HOLDING && (minecraft.screen != null || !keyHeld)) {
             state = State.IDLE;
         }
     }
 
     /** 按住期间接管移动输入，避免松开前角色移动。 */
     public static void applyMovementInput(Input input) {
-        if (state != State.HOLDING) return;
-        Minecraft minecraft = Minecraft.getInstance();
-        boolean up = isMovementKeyDown(minecraft.options.keyUp);
-        boolean down = isMovementKeyDown(minecraft.options.keyDown);
-        boolean left = isMovementKeyDown(minecraft.options.keyLeft);
-        boolean right = isMovementKeyDown(minecraft.options.keyRight);
-        input.up = up;
-        input.down = down;
-        input.left = left;
-        input.right = right;
-        input.forwardImpulse = movementImpulse(up, down);
-        input.leftImpulse = movementImpulse(left, right);
-        input.jumping = isMovementKeyDown(minecraft.options.keyJump);
-    }
-
-    private static float movementImpulse(boolean positive, boolean negative) {
-        return positive == negative ? 0.0F : positive ? 1.0F : -1.0F;
-    }
-
-    private static boolean isMovementKeyDown(KeyMapping keyMapping) {
-        InputConstants.Key key = keyMapping.getKey();
-        long window = Minecraft.getInstance().getWindow().getWindow();
-        if (key.getType() == InputConstants.Type.KEYSYM) {
-            return InputConstants.isKeyDown(window, key.getValue());
-        }
-        if (key.getType() == InputConstants.Type.MOUSE) {
-            return GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
-        }
-        return keyMapping.isDown();
+        if (state == State.HOLDING) SummonKeyHandler.applyHeldMovementInput(input);
     }
 
     /** 按住状态下滚动滚轮调节收回半径。 */
@@ -154,16 +129,15 @@ public final class AreaRecallKeyHandler {
     /** 渲染屏幕右侧的瓶子贴图，以及其左侧的当前半径数字。 */
     public static void renderBottle(GuiGraphics graphics) {
         if (state != State.HOLDING) return;
-        int x = Math.max(0, graphics.guiWidth() - Config.summonBottleRightOffset - BOTTLE_SIZE);
-        int y = Math.max(0, Math.min(graphics.guiHeight() - BOTTLE_SIZE,
-                (graphics.guiHeight() - BOTTLE_SIZE) / 2 + Config.summonBottleVerticalOffset));
+        int x = SummonKeyHandler.bottleX(graphics, BOTTLE_SIZE);
+        int y = SummonKeyHandler.bottleY(graphics, BOTTLE_SIZE);
         graphics.blit(ABSORPTION_BOTTLE, x, y, 0, 0, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE);
         renderRangeNumber(graphics, x, y);
     }
 
     /** 半径数字紧贴瓶子左侧，末影人粒子同款的紫红色。 */
     private static void renderRangeNumber(GuiGraphics graphics, int bottleX, int bottleY) {
-        Component text = Component.literal(Integer.toString(recallRange));
+        Component text = RANGE_LABELS[Mth.clamp(recallRange, 1, 16)];
         var font = Minecraft.getInstance().font;
         int textWidth = font.width(text);
         graphics.drawString(font, text, bottleX - NUMBER_GAP - textWidth,
@@ -186,15 +160,14 @@ public final class AreaRecallKeyHandler {
         return recallRange;
     }
 
-    public static boolean matchesKey(int keyCode, int scanCode) {
-        return AREA_RECALL_KEY.matches(keyCode, scanCode);
-    }
-
     private static void refreshPlayer(LocalPlayer player) {
-        String key = player.getUUID() + "/" + (player.level() == null
-                ? "" : player.level().dimension().location().toString());
-        if (!key.equals(activePlayerKey)) {
-            activePlayerKey = key;
+        java.util.UUID uuid = player.getUUID();
+        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dim = player.level() == null
+                ? null : player.level().dimension();
+        if (!uuid.equals(activePlayerUuid) || dim != activeDimension) {
+            activePlayerUuid = uuid;
+            activeDimension = dim;
+            keyHeld = false;
             state = State.IDLE;
         }
     }

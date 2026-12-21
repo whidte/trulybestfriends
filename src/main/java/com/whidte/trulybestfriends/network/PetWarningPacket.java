@@ -7,23 +7,10 @@ import net.minecraftforge.network.PacketDistributor;
 
 import java.util.UUID;
 
-/**
- * 服务端 → 客户端：告诉界面在坐标
- * 显示位置处展示 3 秒的瞬时警告。用于召唤/传送/收回因
- * 宠物已被收回、已丢失，或召唤队列繁忙而失败时。
- */
-public class PetWarningPacket {
-    /** 0 = 已收回，1 = 已丢失（召唤），2 = 繁忙，3 = 已丢失（收回），4 = 无交换空间，5 = 删除失败，6 = 删除失败（无法释放回世界） */
-    private final int type;
-    private final UUID petUuid;
-
-    public PetWarningPacket(int type, UUID petUuid) {
-        this.type = type;
-        this.petUuid = petUuid;
-    }
-
+/** 服务端 → 客户端：在坐标显示位置处展示 3 秒的瞬时警告。 */
+public record PetWarningPacket(int warningType, UUID petUuid) {
     public static void encode(PetWarningPacket packet, FriendlyByteBuf buf) {
-        buf.writeVarInt(packet.type);
+        buf.writeVarInt(packet.warningType);
         buf.writeUUID(packet.petUuid);
     }
 
@@ -32,10 +19,9 @@ public class PetWarningPacket {
     }
 
     public static void send(ServerPlayer player, int type, UUID petUuid) {
-        trulybestfriends.CHANNEL.send(
-                PacketDistributor.PLAYER.with(() -> player), new PetWarningPacket(type, petUuid));
+        trulybestfriends.CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new PetWarningPacket(type, petUuid));
     }
 
-    public int getType() { return type; }
+    public int getType() { return warningType; }
     public UUID getPetUuid() { return petUuid; }
 }

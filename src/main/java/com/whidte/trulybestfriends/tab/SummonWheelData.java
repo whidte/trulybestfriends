@@ -17,6 +17,7 @@ public final class SummonWheelData {
     private static final Map<UUID, CompoundTag> PETS = new LinkedHashMap<>();
     private static Map<UUID, CompoundTag> pendingFullList;
     private static CompoundTag teamData = new CompoundTag();
+    private static final Map<String, Map<Integer, UUID>> CACHED_TEAM_SLOTS = new LinkedHashMap<>();
 
     private SummonWheelData() {}
 
@@ -50,6 +51,24 @@ public final class SummonWheelData {
 
     public static void applyTeamData(TeamDataPacket packet) {
         teamData = packet.teamData().copy();
+        CACHED_TEAM_SLOTS.clear();
+        CACHED_TEAM_SLOTS.putAll(parseTeamSlots(teamData));
+    }
+
+    static Map<String, Map<Integer, UUID>> parseTeamSlots(CompoundTag data) {
+        Map<String, Map<Integer, UUID>> rebuilt = new LinkedHashMap<>();
+        CompoundTag teams = data.contains("Teams", Tag.TAG_COMPOUND)
+                ? data.getCompound("Teams") : new CompoundTag();
+        for (String color : PetTeamData.TEAM_COLORS) {
+            Map<Integer, UUID> result = new LinkedHashMap<>();
+            ListTag members = teams.getCompound(color).getList("Members", Tag.TAG_COMPOUND);
+            for (Tag raw : members) {
+                CompoundTag member = (CompoundTag) raw;
+                if (member.hasUUID("UUID")) result.put(member.getInt("Slot"), member.getUUID("UUID"));
+            }
+            rebuilt.put(color, result);
+        }
+        return rebuilt;
     }
 
     /** 断开连接时丢弃客户端快照，避免跨服务器残留过期宠物数据。 */
@@ -57,6 +76,7 @@ public final class SummonWheelData {
         PETS.clear();
         pendingFullList = null;
         teamData = new CompoundTag();
+        CACHED_TEAM_SLOTS.clear();
     }
 
     static CompoundTag petNbt(UUID uuid) {
@@ -86,15 +106,8 @@ public final class SummonWheelData {
     }
 
     static Map<Integer, UUID> teamSlots(String color) {
-        Map<Integer, UUID> result = new LinkedHashMap<>();
-        CompoundTag teams = teamData.contains("Teams", Tag.TAG_COMPOUND)
-                ? teamData.getCompound("Teams") : new CompoundTag();
-        ListTag members = teams.getCompound(color).getList("Members", Tag.TAG_COMPOUND);
-        for (Tag raw : members) {
-            CompoundTag member = (CompoundTag) raw;
-            if (member.hasUUID("UUID")) result.put(member.getInt("Slot"), member.getUUID("UUID"));
-        }
-        return result;
+        Map<Integer, UUID> cached = CACHED_TEAM_SLOTS.get(color);
+        return cached != null ? cached : Map.of();
     }
 
     /** 将持久化的上次召唤（队伍颜色 + 槽位）解析为宠物 UUID，否则返回 null。 */

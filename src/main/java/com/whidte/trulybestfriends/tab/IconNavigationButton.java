@@ -1,40 +1,53 @@
 package com.whidte.trulybestfriends.tab;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
-/** 群体/单项模式导航按钮对共用的渲染和延迟悬浮提示行为。 */
-abstract class IconNavigationButton extends AbstractWidget {
-    protected final TrulyScreen screen;
-    /** 图标在按钮内绘制的边长，同时作为源贴图的边长（按 1:1 绘制，不缩放）。 */
+import java.util.function.BooleanSupplier;
+
+/** 通用的图标开关按钮，复用渲染、悬停边框和延迟悬浮提示行为。 */
+class IconNavigationButton extends TabWidget {
     private final int iconSize;
-    /** 悬停高亮边框贴图，尺寸必须与 iconSize 一致。 */
     private final ResourceLocation hoverBorder;
+    private final BooleanSupplier state;
+    private final ResourceLocation onIcon;
+    private final ResourceLocation offIcon;
+    private final String onKey;
+    private final String offKey;
+    private final Runnable onToggle;
     private final HoverDelay hoverDelay = new HoverDelay();
 
-    IconNavigationButton(int x, int y, int size, int iconSize, ResourceLocation hoverBorder,
-                         TrulyScreen screen, Component label) {
-        super(x, y, size, size, label);
-        this.screen = screen;
-        this.iconSize = iconSize;
+    IconNavigationButton(int x, int y, int size, ResourceLocation hoverBorder, TrulyScreen screen,
+                         BooleanSupplier state, ResourceLocation onIcon, ResourceLocation offIcon,
+                         String onKey, String offKey, Runnable onToggle) {
+        super(x, y, size, size, screen, Component.translatable(state.getAsBoolean() ? onKey : offKey));
+        this.iconSize = size;
         this.hoverBorder = hoverBorder;
+        this.state = state;
+        this.onIcon = onIcon;
+        this.offIcon = offIcon;
+        this.onKey = onKey;
+        this.offKey = offKey;
+        this.onToggle = onToggle;
     }
 
     @Override
     public void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         int iconX = getX() + (width - iconSize) / 2;
         int iconY = getY() + (height - iconSize) / 2;
-        blitIcon(graphics, currentIcon(), iconX, iconY);
+        blitIcon(graphics, state.getAsBoolean() ? onIcon : offIcon, iconX, iconY);
         if (isHovered()) blitIcon(graphics, hoverBorder, iconX, iconY);
     }
 
-    /** 当前应绘制的图标。 */
-    protected abstract ResourceLocation currentIcon();
+    @Override
+    public void onClick(double mouseX, double mouseY) {
+        onToggle.run();
+        setMessage(Component.translatable(state.getAsBoolean() ? onKey : offKey));
+    }
 
+    @Override
     void renderTooltip(@NotNull GuiGraphics graphics, int mouseX, int mouseY) {
         if (hoverDelay.isReady(visible && isHovered() ? this : null)) {
             graphics.renderTooltip(screen.font(), getMessage(), mouseX, mouseY);
@@ -44,10 +57,5 @@ abstract class IconNavigationButton extends AbstractWidget {
     private void blitIcon(GuiGraphics graphics, ResourceLocation texture, int x, int y) {
         graphics.blit(texture, x, y, iconSize, iconSize,
                 0, 0, iconSize, iconSize, iconSize, iconSize);
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
     }
 }

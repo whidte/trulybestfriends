@@ -290,6 +290,22 @@ tasks.register('reviveProtectionSmokeTest', JavaExec) {
     mainClass = 'com.whidte.trulybestfriends.ReviveProtectionSmokeTest'
 }
 
+tasks.register('reviveCostResolverSmokeTest', JavaExec) {
+    group = 'verification'
+    description = '验证复活材料规则校验、优先级、免费规则与血量阶段加成。'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ReviveCostResolverSmokeTest'
+}
+
+tasks.register('enhancedPetAiSmokeTest', JavaExec) {
+    group = 'verification'
+    description = '验证加强 AI 5 秒伤主窗口清理与两级目标优先级选择逻辑。'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.EnhancedPetAiSmokeTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('ownerNbtResolverSmokeTest')
     dependsOn tasks.named('petPersistenceSmokeTest')
@@ -298,6 +314,8 @@ tasks.named('check') {
     dependsOn tasks.named('petListFilterSmokeTest')
     dependsOn tasks.named('petSortSmokeTest')
     dependsOn tasks.named('reviveProtectionSmokeTest')
+    dependsOn tasks.named('reviveCostResolverSmokeTest')
+    dependsOn tasks.named('enhancedPetAiSmokeTest')
     dependsOn tasks.named('entityTypeListMatcherSmokeTest')
     dependsOn tasks.named('petPresenceProbeSmokeTest')
     dependsOn tasks.named('petIndexBlacklistTest')
@@ -308,6 +326,7 @@ tasks.named('check') {
     dependsOn tasks.named('modCommandSuggestionSmokeTest')
     dependsOn tasks.named('clearOnDeathCleanupSmokeTest')
     dependsOn tasks.named('externalCompatContractSmokeTest')
+    dependsOn tasks.named('l2AttributeTooltipSmokeTest')
 }
 
 tasks.register('modCommandSuggestionSmokeTest', JavaExec) {
@@ -396,4 +415,12 @@ tasks.register('externalCompatContractSmokeTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'com.whidte.trulybestfriends.ExternalCompatContractSmokeTest'
+}
+
+tasks.register('l2AttributeTooltipSmokeTest', JavaExec) {
+    group = 'verification'
+    description = '验证 L2 Library 属性构成 NBT 序列化、旧版回退与悬浮提示格式。'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.compat.L2AttributeTooltipSmokeTest'
 }

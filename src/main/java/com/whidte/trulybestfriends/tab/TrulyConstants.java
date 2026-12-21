@@ -1,8 +1,16 @@
 package com.whidte.trulybestfriends.tab;
 
+import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.ReviveCostResolver;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraftforge.registries.ForgeRegistries;
+import org.jetbrains.annotations.Nullable;
 
 /** 宠物标签页各界面类共用的布局常量、纹理和工具辅助方法。 */
 final class TrulyConstants {
@@ -130,12 +138,6 @@ final class TrulyConstants {
 	static final int DETAILS_SIDEBAR_SCROLLBAR_Y = 18;
 	static final int DETAILS_SIDEBAR_SCROLLBAR_H = 139;
 
-	/** 群体图标按钮的尺寸（正方形点击区域）。 */
-	static final int SQUAD_SIZE = 8;
-	/** 群体按钮相对于标签页面板左边缘的 X 偏移（位于召唤按钮右侧）。 */
-	static final int SQUAD_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W + 2;
-	/** 群体按钮相对于标签页面板上边缘的 Y 偏移。 */
-	static final int SQUAD_Y = SUMMON_TO_PLAYER_Y + (20 - SQUAD_SIZE) / 2;
 	/** 顶部居中的 3x3 群体网格布局，向右偏移 6px、向下偏移 2px。 */
 	static final int SQUAD_GRID_SLOT_SIZE = 18;
 	static final int SQUAD_GRID_GAP = 4;
@@ -147,8 +149,8 @@ final class TrulyConstants {
 	static final int[] SQUAD_CELL_SLOTS = {2, 1, 5, 3, -1, 6, 4, 8, 7};
 	/** 群体召唤按钮放在单项按钮左侧 3px 处，并与单项按钮垂直居中对齐。 */
 	static final int SQUAD_SUMMON_BUTTON_SIZE = 20;
-	static final int SQUAD_SUMMON_X = SQUAD_X - 3 - SQUAD_SUMMON_BUTTON_SIZE;
-	static final int SQUAD_SUMMON_Y = SQUAD_Y + (SQUAD_SIZE - SQUAD_SUMMON_BUTTON_SIZE) / 2;
+	static final int SQUAD_SUMMON_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W - 1 - SQUAD_SUMMON_BUTTON_SIZE;
+	static final int SQUAD_SUMMON_Y = SUMMON_TO_PLAYER_Y;
 	/** 队伍选择按钮，占据展开的 3x3 面板中心单元格，
 	 *  展开面板相对于标签页角落向右内缩 4px、向下内缩 4px。 */
 	static final int TEAM_SELECTOR_BUTTON_SIZE = 18;
@@ -243,11 +245,35 @@ final class TrulyConstants {
 	/** 由原版 bundle 悬浮提示拼装而成的固定 3x3 队伍选择器背景。 */
 	static final ResourceLocation TEAM_SELECTOR_BACKGROUND =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/bundle_tooltip_3x3.png");
+	static ResourceLocation guiTexture(String name) {
+		return ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/" + name + ".png");
+	}
+
+	static final ResourceLocation WORLD_IN_A_BOTTLE_ICON = guiTexture("world_in_a_bottle");
+	static final ResourceLocation RELEASE_BOTTLE_ICON = guiTexture("release_bottle");
+
 	/** 群体召唤按钮图标。 */
-	static final ResourceLocation SQUAD_SUMMON_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/release_bottle.png");
+	static final ResourceLocation SQUAD_SUMMON_ICON = RELEASE_BOTTLE_ICON;
 
 	// --- 工具 ---
+	static boolean isDeadNbt(@Nullable CompoundTag nbt) {
+		return nbt != null && nbt.contains("Health") && nbt.getFloat("Health") <= 0.0F;
+	}
+
+	@Nullable
+	static Item resolveReviveItem(ReviveCostResolver.ReviveCost cost) {
+		ResourceLocation itemId = ResourceLocation.tryParse(cost.itemId());
+		Item item = itemId != null ? ForgeRegistries.ITEMS.getValue(itemId) : null;
+		return item == null || item == Items.AIR ? null : item;
+	}
+
+	static Component dimensionDisplayName(String dimKey) {
+		if (dimKey == null || dimKey.isEmpty()) {
+			return Component.translatable("trulybestfriends.location.unknown");
+		}
+		String name = Config.getDimensionDisplayName(dimKey);
+		return Component.literal(name != null ? name : dimKey);
+	}
 
 	/** 从客户端世界中丢弃一个预览实体。 */
 	static void discardPreviewEntity(LivingEntity entity) {
@@ -257,13 +283,27 @@ final class TrulyConstants {
 	}
 
 	/** 设置 xRot，绕过每个实体的 xRotO 同步。 */
-	static void setXRotUnclamped(Entity entity, float value) {
-		try {
-			var f = Entity.class.getDeclaredField("xRot");
-			f.setAccessible(true);
-			f.setFloat(entity, value);
-		} catch (Exception e) {
-			entity.setXRot(value);
+	private static final java.lang.reflect.Field ENTITY_X_ROT = resolveXRotField();
+
+	private static java.lang.reflect.Field resolveXRotField() {
+		for (String name : new String[] { "f_19858_", "xRot" }) {
+			try {
+				var f = Entity.class.getDeclaredField(name);
+				f.setAccessible(true);
+				return f;
+			} catch (Exception ignored) {}
 		}
+		return null;
+	}
+
+	/** 设置 xRot，绕过每个实体的 xRotO 同步。 */
+	static void setXRotUnclamped(Entity entity, float value) {
+		if (ENTITY_X_ROT != null) {
+			try {
+				ENTITY_X_ROT.setFloat(entity, value);
+				return;
+			} catch (Exception ignored) {}
+		}
+		entity.setXRot(value);
 	}
 }

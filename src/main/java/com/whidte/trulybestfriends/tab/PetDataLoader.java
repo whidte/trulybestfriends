@@ -3,6 +3,7 @@ package com.whidte.trulybestfriends.tab;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -21,23 +22,44 @@ import net.minecraftforge.registries.ForgeRegistries;
  * 由 TrulyScreen 用于从世界存档目录加载和刷新宠物数据。
  * 实体的创建推迟到 TrulyScreen/PetEntry 按需进行。
  */
-final class PetDataLoader {
+public final class PetDataLoader {
+	private static final int MAX_CUSTOM_NAME_CACHE = 512;
+	private static final Map<String, Component> CUSTOM_NAME_CACHE = new LinkedHashMap<>(64, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, Component> eldest) {
+			return size() > MAX_CUSTOM_NAME_CACHE;
+		}
+	};
 
 	private PetDataLoader() {}
 
+	public static void clearCache() {
+		CUSTOM_NAME_CACHE.clear();
+	}
+
 	static Component customName(Minecraft minecraft, CompoundTag nbt) {
 		if (nbt != null && nbt.contains("CustomName") && minecraft.level != null) {
+			String raw = nbt.getString("CustomName");
+			Component cached = CUSTOM_NAME_CACHE.get(raw);
+			if (cached != null) return cached;
 			try {
-				Component parsed = Component.Serializer.fromJson(nbt.getString("CustomName"));
-				if (parsed != null && !parsed.getString().isEmpty()) return parsed;
+				Component parsed = Component.Serializer.fromJson(raw);
+				if (parsed != null && !parsed.getString().isEmpty()) {
+					CUSTOM_NAME_CACHE.put(raw, parsed);
+					return parsed;
+				}
 			} catch (Exception ignored) {}
 		}
 		return null;
 	}
 
+	static net.minecraft.world.entity.EntityType<?> entityType(String key) {
+		ResourceLocation id = key != null ? ResourceLocation.tryParse(key) : null;
+		return id != null ? ForgeRegistries.ENTITY_TYPES.getValue(id) : null;
+	}
+
 	static Component speciesName(CompoundTag nbt) {
-		ResourceLocation id = nbt != null ? ResourceLocation.tryParse(nbt.getString("EntityType")) : null;
-		var type = id != null ? ForgeRegistries.ENTITY_TYPES.getValue(id) : null;
+		var type = nbt != null ? entityType(nbt.getString("EntityType")) : null;
 		return type != null ? type.getDescription() : Component.literal("???");
 	}
 

@@ -4,7 +4,6 @@ import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.NetworkEvent;
 
 import java.io.File;
@@ -14,32 +13,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-/**
- * 客户端 → 服务端：召唤某一阵型队伍中所有可召唤的成员。
- *
- * 复用现有的召唤路径（{@link RecallPetPacket} /
- * {@link TeleportPetToPlayerPacket}），不做骑乘交换。已死亡的宠物
- * 会被静默跳过；未加载的成员会走强制加载的召唤路径。
- */
-public class SummonTeamPacket {
-    private final int colorIndex;
-
-    public SummonTeamPacket(int colorIndex) {
-        this.colorIndex = colorIndex;
-    }
-
-    public static void encode(SummonTeamPacket packet, FriendlyByteBuf buf) {
-        buf.writeVarInt(packet.colorIndex);
-    }
-
-    public static SummonTeamPacket decode(FriendlyByteBuf buf) {
-        return new SummonTeamPacket(buf.readVarInt());
-    }
+/** 客户端 → 服务端：召唤某一阵型队伍中所有可召唤的成员。 */
+public record SummonTeamPacket(int colorIndex) {
+    public static void encode(SummonTeamPacket packet, FriendlyByteBuf buf) { buf.writeVarInt(packet.colorIndex); }
+    public static SummonTeamPacket decode(FriendlyByteBuf buf) { return new SummonTeamPacket(buf.readVarInt()); }
 
     public static void handle(SummonTeamPacket packet, Supplier<NetworkEvent.Context> ctx) {
-        ctx.get().enqueueWork(() -> {
-            ServerPlayer player = ctx.get().getSender();
-            if (player == null) return;
+        PacketSupport.onServer(ctx, player -> {
             String color = PetTeamData.colorAt(packet.colorIndex);
             Path ownerDir = PetIOUtil.getOwnerDir(player);
             try {
@@ -52,8 +32,6 @@ public class SummonTeamPacket {
                     if (PetDeathState.isDeadSnapshot(nbt)) continue;
                     boolean itemForm = ModularGolemsCompat.isItemForm(nbt);
                     boolean recalled = nbt.getBoolean("Recalled");
-                    // 不设 "Lost" 过滤：未加载的成员仍可通过
-                    // TeleportPetToPlayerPacket 的强制加载路径被召唤。
                     if (!recalled && !itemForm && (!nbt.contains("Pos") || !nbt.contains("Dimension"))) continue;
                     if (recalled && BoundRecallGroup.isBoundRecalled(nbt)) {
                         UUID groupId = BoundRecallGroup.getGroupId(nbt);
@@ -70,6 +48,5 @@ public class SummonTeamPacket {
                         color, player.getGameProfile().getName(), e.getMessage());
             }
         });
-        ctx.get().setPacketHandled(true);
     }
 }

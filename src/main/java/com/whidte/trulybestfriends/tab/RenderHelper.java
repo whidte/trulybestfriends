@@ -68,48 +68,101 @@ final class RenderHelper {
 	                                     Quaternionf pose, Quaternionf cameraOrientation,
 	                                     LivingEntity entity) {
 		g.pose().pushPose();
-		g.pose().translate((double) x, (double) y, 50.0);
-		g.pose().mulPoseMatrix(new Matrix4f().scaling(scale, scale, -scale));
-		g.pose().mulPose(pose);
-		Lighting.setupForEntityInInventory();
 		EntityRenderDispatcher dispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
-		if (cameraOrientation != null) {
-			dispatcher.overrideCameraOrientation(new Quaternionf(cameraOrientation).conjugate());
+		try {
+			g.pose().translate((double) x, (double) y, 50.0);
+			g.pose().mulPoseMatrix(new Matrix4f().scaling(scale, scale, -scale));
+			g.pose().mulPose(pose);
+			Lighting.setupForEntityInInventory();
+			if (cameraOrientation != null) {
+				dispatcher.overrideCameraOrientation(new Quaternionf(cameraOrientation).conjugate());
+			}
+			dispatcher.setRenderShadow(false);
+			RenderSystem.runAsFancy(() ->
+					dispatcher.render(entity, 0.0, 0.0, 0.0, 0.0f, 1.0f,
+							g.pose(), g.bufferSource(), 15728880));
+			g.flush();
+		} finally {
+			dispatcher.setRenderShadow(true);
+			g.pose().popPose();
+			Lighting.setupFor3DItems();
 		}
-		dispatcher.setRenderShadow(false);
-		RenderSystem.runAsFancy(() ->
-				dispatcher.render(entity, 0.0, 0.0, 0.0, 0.0f, 1.0f,
-						g.pose(), g.bufferSource(), 15728880));
-		g.flush();
-		dispatcher.setRenderShadow(true);
-		g.pose().popPose();
-		Lighting.setupFor3DItems();
 	}
 
-	/**
-	 * 渲染小型宠物预览（编队槽位 / 拖动残影），使用与宠物列表条目相同的
-	 * 姿态逻辑，并以实体脚部锚定在 (x, y) 处。
-	 */
-	static void renderMiniPet(GuiGraphics g, int x, int y, float baseSize, LivingEntity pet) {
+	static void withBlend(Runnable renderer) {
+		RenderSystem.enableBlend();
+		RenderSystem.defaultBlendFunc();
+		try {
+			renderer.run();
+		} finally {
+			RenderSystem.disableBlend();
+		}
+	}
+
+	static void withScissor(GuiGraphics g, int left, int top, int right, int bottom, Runnable renderer) {
+		g.enableScissor(left, top, right, bottom);
+		try {
+			renderer.run();
+		} finally {
+			g.disableScissor();
+		}
+	}
+
+	static int villagerThumbY(int barY, int barHeight, int scrollValue, int maxScroll) {
+		return maxScroll > 0
+				? barY + (int) ((barHeight - TrulyConstants.SCROLLBAR_THUMB_HEIGHT) * ((float) scrollValue / maxScroll))
+				: barY;
+	}
+
+	static float villagerDragProgress(double mouseY, int barY, int barHeight) {
+		int maxThumbY = barHeight - TrulyConstants.SCROLLBAR_THUMB_HEIGHT;
+		return maxThumbY > 0
+				? Mth.clamp(((float) mouseY - barY - TrulyConstants.SCROLLBAR_THUMB_HEIGHT / 2f) / maxThumbY, 0f, 1f)
+				: 0f;
+	}
+
+	static void renderVillagerScrollbar(GuiGraphics g, int barX, int barY, int barHeight,
+	                                    int scrollValue, int maxScroll) {
+		int thumbY = villagerThumbY(barY, barHeight, scrollValue, maxScroll);
+		int u = maxScroll > 0 ? 0 : 6;
+		g.blit(TrulyConstants.VILLAGER_TEXTURE, barX, thumbY, u, 199,
+				TrulyConstants.SCROLLBAR_WIDTH, TrulyConstants.SCROLLBAR_THUMB_HEIGHT, 512, 256);
+	}
+
+	private static final Quaternionf MINI_NORMAL_QUAT = new Quaternionf().rotateZ((float) Math.PI)
+			.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+	private static final Quaternionf MINI_NORMAL_QUAT_PITCH = new Quaternionf()
+			.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+	private static final Quaternionf MINI_MULTIPART_QUAT_PITCH = new Quaternionf()
+			.rotateX(-multipartPitchRadians(DEFAULT_ROT_Y));
+	private static final java.util.Map<String, Quaternionf> MINI_MULTIPART_QUATS =
+			new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** 使用默认角度渲染宠物预览（列表条目、轮盘槽位、编队槽位与拖动残影共用）。 */
+	static void renderDefaultPreview(GuiGraphics g, int x, int y, float baseSize,
+	                                 LivingEntity pet, boolean unclampedPitch) {
 		float scale = TrulyScreen.computePreviewScale(pet, baseSize);
 		boolean multipart = isMultipartPreview(pet);
 		Quaternionf quat;
 		Quaternionf quatPitch;
 		if (multipart) {
-			float pitch = multipartPitchRadians(DEFAULT_ROT_Y);
-			quat = buildMultipartPose(
-					detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0f * ((float) Math.PI / 180f),
-					pitch);
-			quatPitch = new Quaternionf().rotateX(-pitch);
+			String typeKey = pet.getType().builtInRegistryHolder().key().location().toString();
+			quat = MINI_MULTIPART_QUATS.computeIfAbsent(typeKey, ignored ->
+					buildMultipartPose(
+							detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0f * ((float) Math.PI / 180f),
+							multipartPitchRadians(DEFAULT_ROT_Y)));
+			quatPitch = MINI_MULTIPART_QUAT_PITCH;
 		} else {
-			quat = new Quaternionf().rotateZ((float) Math.PI)
-					.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
-			quatPitch = new Quaternionf().rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+			quat = MINI_NORMAL_QUAT;
+			quatPitch = MINI_NORMAL_QUAT_PITCH;
 		}
-
-		applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, true);
-
+		applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, unclampedPitch);
 		renderEntityInInventory(g, x, y, scale, quat, quatPitch, pet);
+	}
+
+	/** 渲染小型宠物预览（编队槽位 / 拖动残影）。 */
+	static void renderMiniPet(GuiGraphics g, int x, int y, float baseSize, LivingEntity pet) {
+		renderDefaultPreview(g, x, y, baseSize, pet, true);
 	}
 
 	/**
@@ -163,7 +216,7 @@ final class RenderHelper {
 			if (renderer instanceof LivingEntityRenderer livingRenderer) {
 				model = livingRenderer.getModel();
 			} else {
-				model = getModelFromRenderer(renderer);
+				model = findFieldValue(renderer, "model", EntityModel.class);
 			}
 			if (model != null) {
 				Float z = findFacingPartZ(model);
@@ -174,7 +227,7 @@ final class RenderHelper {
 	}
 
 	private static Float findFacingPartZ(EntityModel<?> model) {
-		ModelPart root = getModelRoot(model);
+		ModelPart root = findFieldValue(model, "root", ModelPart.class);
 		if (root != null) {
 			for (String name : FACING_PART_NAMES) {
 				Float z = findPartLocalZ(root, name);
@@ -186,25 +239,6 @@ final class RenderHelper {
 			if (z != null) return z;
 		}
 		return null;
-	}
-
-	/** 通过反射访问 Model 的 protected 字段 {@code root}。 */
-	private static ModelPart getModelRoot(EntityModel<?> model) {
-		try {
-			java.lang.reflect.Field f = net.minecraft.client.model.Model.class.getDeclaredField("root");
-			f.setAccessible(true);
-			return (ModelPart) f.get(model);
-		} catch (Exception ignored) {
-			return null;
-		}
-	}
-
-	/**
-	 * 对于未继承 LivingEntityRenderer 的渲染器（例如
-	 * EnderDragonRenderer），通过反射访问其私有的 "model" 字段。
-	 */
-	private static EntityModel<?> getModelFromRenderer(EntityRenderer<?> renderer) {
-		return findFieldValue(renderer, "model", EntityModel.class);
 	}
 
 	private static Float getModelPartFieldZ(EntityModel<?> model, String name) {

@@ -46,9 +46,8 @@ public final class ClientPacketHandlers {
     }
 
     public static void handle(SyncPetDataPacket packet, Supplier<NetworkEvent.Context> ctx) {
-        final SyncPetDataPacket received = packet;
         ctx.get().enqueueWork(() -> {
-            SyncPetDataPacket applyPacket = received;
+            SyncPetDataPacket applyPacket = packet;
             if (applyPacket.getMode() == SyncPetDataPacket.MODE_FRAGMENT) {
                 SyncPetDataPacket complete = SyncPetDataPacket.collectFragment(applyPacket);
                 if (complete == null) return;

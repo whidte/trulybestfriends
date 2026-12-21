@@ -6,11 +6,24 @@ import net.minecraft.world.entity.LivingEntity;
 
 /** 用于拦截模组化死亡流程的保守兼容规则。 */
 public final class DeathInterceptionCompat {
+    private static final String DIE_METHOD_NAME = resolveDieMethodName();
+
+    private static String resolveDieMethodName() {
+        for (String candidate : new String[] { "m_6667_", "die" }) {
+            try {
+                LivingEntity.class.getMethod(candidate, DamageSource.class);
+                return candidate;
+            } catch (ReflectiveOperationException | SecurityException ignored) {}
+        }
+        return null;
+    }
+
     private static final ClassValue<Boolean> USES_BASE_DIE = new ClassValue<>() {
         @Override
         protected Boolean computeValue(Class<?> entityClass) {
+            if (DIE_METHOD_NAME == null) return false;
             try {
-                return entityClass.getMethod("die", DamageSource.class).getDeclaringClass() == LivingEntity.class;
+                return entityClass.getMethod(DIE_METHOD_NAME, DamageSource.class).getDeclaringClass() == LivingEntity.class;
             } catch (ReflectiveOperationException | SecurityException ignored) {
                 return false;
             }

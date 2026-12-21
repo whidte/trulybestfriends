@@ -40,7 +40,6 @@ public final class ClientEvents {
         MinecraftForge.EVENT_BUS.addListener(ClientEvents::onMovementInputUpdate);
         MinecraftForge.EVENT_BUS.addListener(ClientEvents::onRenderGui);
         MinecraftForge.EVENT_BUS.addListener(ClientEvents::onMouseScroll);
-        MinecraftForge.EVENT_BUS.addListener(AreaRecallRangeRenderer::onRenderLevelStage);
         MinecraftForge.EVENT_BUS.addListener(ClientEvents::onClientLoggingOut);
         event.enqueueWork(() -> {
             if (ModList.get().isLoaded("l2tabs")) {
@@ -111,6 +110,7 @@ public final class ClientEvents {
         if (event.phase == TickEvent.Phase.END) {
             SummonKeyHandler.tick();
             AreaRecallKeyHandler.tick();
+            AreaRecallRangeRenderer.tick();
             PetWaypointTracker.tick();
             // 跨维度跳转的收尾：地图切到目标维度后要按新比例再写一次相机。
             XaeroWorldMapCompat.tick();
@@ -124,6 +124,9 @@ public final class ClientEvents {
         TrulyScreen.clearPendingSyncState();
         PetWaypointTracker.clear();
         XaeroWorldMapCompat.clear();
+        SummonKeyHandler.clear();
+        AreaRecallKeyHandler.clear();
+        com.whidte.trulybestfriends.tab.PetDataLoader.clearCache();
     }
 
 

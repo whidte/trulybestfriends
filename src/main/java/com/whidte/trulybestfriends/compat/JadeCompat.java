@@ -73,11 +73,7 @@ public final class JadeCompat {
         synchronized (JadeCompat.class) {
             if (initialized) return;
             initialized = true;
-            try {
-                if (ModList.get() == null || !ModList.get().isLoaded("jade")) return;
-            } catch (Throwable ignored) {
-                return;
-            }
+            if (!CompatReflect.isModLoaded("jade")) return;
             try {
                 Class<?> builderCls = cls("impl.EntityAccessorImpl$Builder");
                 builderCtor = builderCls.getConstructor();

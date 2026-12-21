@@ -48,11 +48,8 @@ final class OwnerNbtResolver {
             String ownerField = path[path.length - 1];
             if (current.hasUUID(ownerField)) return current.getUUID(ownerField);
             if (current.contains(ownerField, Tag.TAG_STRING)) {
-                try {
-                    return UUID.fromString(current.getString(ownerField));
-                } catch (IllegalArgumentException ignored) {
-                    // 尝试下一个配置的路径。
-                }
+                UUID parsed = TbfOwnerTag.parse(current.getString(ownerField));
+                if (parsed != null) return parsed;
             }
         }
         return null;

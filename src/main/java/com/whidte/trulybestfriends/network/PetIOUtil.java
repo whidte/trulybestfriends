@@ -137,8 +137,16 @@ public final class PetIOUtil {
     /** 写入宠物快照，并使收回状态索引与其保持同步。 */
     public static void writePetState(File file, CompoundTag nbt,
                                      ServerLevel level, UUID petUuid) throws IOException {
+        writePetState(file, nbt, level, petUuid, true);
+    }
+
+    /** 写入宠物快照；批量更新场景可传 {@code updateIndex = false} 并在末尾合并更新索引。 */
+    public static void writePetState(File file, CompoundTag nbt,
+                                     ServerLevel level, UUID petUuid, boolean updateIndex) throws IOException {
         NbtFileIO.writeCompressed(nbt, file);
-        trulybestfriends.updatePetRecalledState(level, petUuid, nbt.getBoolean("Recalled"));
+        if (updateIndex) {
+            trulybestfriends.updatePetRecalledState(level, petUuid, nbt.getBoolean("Recalled"));
+        }
     }
 
     // ---- 主人目录 ----
@@ -188,13 +196,16 @@ public final class PetIOUtil {
 
     /** 仅对以 UUID 命名的宠物快照返回 true，排除 team.nbt 之类的元数据文件。 */
     public static boolean isPetDataFileName(String fileName) {
-        if (fileName == null || !fileName.endsWith(".nbt")) return false;
-        try {
-            UUID.fromString(fileName.substring(0, fileName.length() - 4));
-            return true;
-        } catch (IllegalArgumentException e) {
-            return false;
+        if (fileName == null || fileName.length() != 40 || !fileName.endsWith(".nbt")) return false;
+        if (fileName.charAt(8) != '-' || fileName.charAt(13) != '-'
+                || fileName.charAt(18) != '-' || fileName.charAt(23) != '-') return false;
+        for (int i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) continue;
+            char c = fileName.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
         }
+        return true;
     }
 
     public static boolean isPetDataFile(Path path) {
@@ -206,6 +217,8 @@ public final class PetIOUtil {
     }
 
     public static Entity findEntity(MinecraftServer server, UUID entityUuid, Predicate<Entity> filter) {
+        Entity cached = trulybestfriends.findLoadedTrackedPet(server, entityUuid);
+        if (cached != null && filter.test(cached)) return cached;
         for (ServerLevel level : server.getAllLevels()) {
             Entity entity = level.getEntity(entityUuid);
             if (entity != null && filter.test(entity)) return entity;
@@ -214,8 +227,48 @@ public final class PetIOUtil {
     }
 
     public static ServerLevel getLevel(MinecraftServer server, String dimension) {
+        if (dimension == null || dimension.isEmpty()) return null;
         ResourceLocation id = ResourceLocation.tryParse(dimension);
         return id == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, id));
+    }
+
+    static File[] listPetFiles(Path ownerDir) {
+        File[] files = ownerDir.toFile().listFiles((f, n) -> isPetDataFileName(n));
+        return files != null ? files : new File[0];
+    }
+
+    static UUID uuidFromPetFile(File file) {
+        String name = file.getName();
+        return UUID.fromString(name.substring(0, name.length() - 4));
+    }
+
+    static UUID ownerHintFor(File nbtFile, ServerPlayer fallback) {
+        UUID ownerHint = ownerFromPetFile(nbtFile);
+        return ownerHint != null ? ownerHint : fallback.getUUID();
+    }
+
+    static void discardPet(Entity entity, ServerPlayer cause) {
+        com.whidte.trulybestfriends.compat.ModularGolemsCompat.prepareForDiscard(entity, cause);
+        entity.discard();
+    }
+
+    static boolean tryWritePetState(File nbtFile, CompoundTag nbt, ServerLevel level, UUID petUuid,
+                                    String failureContext) {
+        try {
+            writePetState(nbtFile, nbt, level, petUuid);
+            return true;
+        } catch (IOException e) {
+            trulybestfriends.LOGGER.error("Failed to {} for {}: {}", failureContext, petUuid, e.getMessage());
+            return false;
+        }
+    }
+
+    static void writePosList(CompoundTag nbt, double x, double y, double z) {
+        net.minecraft.nbt.ListTag posList = new net.minecraft.nbt.ListTag();
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(x));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(y));
+        posList.add(net.minecraft.nbt.DoubleTag.valueOf(z));
+        nbt.put("Pos", posList);
     }
 
     static ChunkPos getStoredChunk(CompoundTag nbt) {
@@ -239,11 +292,16 @@ public final class PetIOUtil {
                 minRadius, maxRadius, attemptsPerRadius, entity);
     }
 
-    public static Vec3 findSafePositionNearPlayer(ServerLevel level, ServerPlayer player,
-                                                   float halfWidth, float height,
-                                                   int minRadius, int maxRadius, int attemptsPerRadius) {
-        return findSafePositionNearPlayer(level, player, halfWidth, height,
-                minRadius, maxRadius, attemptsPerRadius, null);
+    static Vec3 findSafeOrPlayerPos(ServerLevel level, ServerPlayer player, Entity entity) {
+        float bbWidth = entity instanceof LivingEntity living ? living.getBbWidth() : 0.6f;
+        int radius = Math.max(1, (int) Math.ceil(bbWidth));
+        Vec3 safe = findSafePositionNearPlayer(level, player, entity, radius, 6, 16);
+        return safe != null ? safe : player.position();
+    }
+
+    private static boolean isBoxClear(ServerLevel level, Entity entity, AABB box) {
+        return (entity != null ? level.noCollision(entity, box) : level.noCollision(box))
+                && !level.containsAnyLiquid(box);
     }
 
     private static Vec3 findSafePositionNearPlayer(ServerLevel level, ServerPlayer player,
@@ -265,10 +323,7 @@ public final class PetIOUtil {
                         }
                         AABB box = new AABB(x - halfWidth, y, z - halfWidth,
                                 x + halfWidth, y + height, z + halfWidth);
-                        boolean clear = entity != null
-                                ? level.noCollision(entity, box)
-                                : level.noCollision(box);
-                        if (!clear || level.containsAnyLiquid(box)) continue;
+                        if (!isBoxClear(level, entity, box)) continue;
 
                         // 召唤/传送路径会传入还原后/存活的 Mob，因此使用
                         // 与原版宠物传送相同的方块级评估器。
@@ -302,10 +357,7 @@ public final class PetIOUtil {
 
         AABB passage = new AABB(x - halfWidth, minY, z - halfWidth,
                 x + halfWidth, maxY, z + halfWidth);
-        boolean clear = entity != null
-                ? level.noCollision(entity, passage)
-                : level.noCollision(passage);
-        return clear && !level.containsAnyLiquid(passage);
+        return isBoxClear(level, entity, passage);
     }
 
     public static void writePetSnapshot(File nbtFile, CompoundTag snapshot, boolean recalled) throws IOException {
@@ -318,12 +370,7 @@ public final class PetIOUtil {
 
     private static void writePetSnapshot(File nbtFile, CompoundTag snapshot,
                                          boolean recalled, boolean preserveRecalled) throws IOException {
-        CompoundTag oldNbt = null;
-        if (nbtFile.exists()) {
-            try {
-                oldNbt = NbtFileIO.readCompressed(nbtFile);
-            } catch (IOException ignored) {}
-        }
+        CompoundTag oldNbt = nbtFile.exists() ? NbtFileIO.readCompressed(nbtFile) : null;
 
         int priority = priorityFrom(oldNbt);
         boolean recalledValue = !PetDeathState.isStoredDead(snapshot)
@@ -356,23 +403,29 @@ public final class PetIOUtil {
         return findShoulderEntity(player.getShoulderEntityLeft(), player.getShoulderEntityRight(), petUuid);
     }
 
+    private static boolean matchesShoulder(CompoundTag tag, UUID petUuid) {
+        return tag.hasUUID("UUID") && tag.getUUID("UUID").equals(petUuid);
+    }
+
     static CompoundTag findShoulderEntity(CompoundTag left, CompoundTag right, UUID petUuid) {
-        if (left.hasUUID("UUID") && left.getUUID("UUID").equals(petUuid)) return left;
-        if (right.hasUUID("UUID") && right.getUUID("UUID").equals(petUuid)) return right;
-        return null;
+        if (matchesShoulder(left, petUuid)) return left;
+        return matchesShoulder(right, petUuid) ? right : null;
     }
 
     /** 清除当前持有 petUuid 的肩上槽位（左或右）。 */
     public static void clearShoulderSlot(ServerPlayer player, UUID petUuid) {
-        CompoundTag left = player.getShoulderEntityLeft();
-        if (left.contains("UUID") && left.getUUID("UUID").equals(petUuid)) {
+        if (matchesShoulder(player.getShoulderEntityLeft(), petUuid)) {
             setShoulderEntity(player, true, new CompoundTag());
-            return;
-        }
-        CompoundTag right = player.getShoulderEntityRight();
-        if (right.contains("UUID") && right.getUUID("UUID").equals(petUuid)) {
+        } else if (matchesShoulder(player.getShoulderEntityRight(), petUuid)) {
             setShoulderEntity(player, false, new CompoundTag());
         }
+    }
+
+    static boolean recallShoulderPet(ServerPlayer player, UUID petUuid, CompoundTag shoulderNbt, ServerLevel level) {
+        trulybestfriends.flushPendingPetSaves(player.getUUID());
+        if (!saveShoulderToDisk(player.getUUID(), shoulderNbt, level)) return false;
+        clearShoulderSlot(player, petUuid);
+        return true;
     }
 
     /** 将肩上宠物的 NBT 保存到主人的目录下，并标记为 Recalled。 */

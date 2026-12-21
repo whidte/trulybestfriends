@@ -21,6 +21,7 @@ public final class ReviveProtection {
     }
 
     public static boolean blocksDamage(LivingEntity entity) {
+        if (PROTECTIONS.isEmpty()) return false;
         MinecraftServer server = entity.getServer();
         if (server == null) return false;
         Protection protection = PROTECTIONS.get(entity.getUUID());

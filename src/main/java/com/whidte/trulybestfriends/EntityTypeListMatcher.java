@@ -52,4 +52,44 @@ final class EntityTypeListMatcher {
         ResourceLocation id = ResourceLocation.tryParse(entityTypeId);
         return id == null ? null : id.getNamespace();
     }
+
+    /**
+     * 预拆分为精确 ID 集合与通配命名空间集合的不可变匹配器。
+     * 当名单不含任何 {@code :*} 通配项时，未命中精确 ID 可直接返回 {@code false}，
+     * 避免每次未命中都解析 {@link ResourceLocation} 与拼接字符串。
+     */
+    static final class CompiledList {
+        static final CompiledList EMPTY = new CompiledList(Set.of(), Set.of());
+
+        private final Set<String> exactIds;
+        private final Set<String> wildcardNamespaces;
+
+        private CompiledList(Set<String> exactIds, Set<String> wildcardNamespaces) {
+            this.exactIds = exactIds;
+            this.wildcardNamespaces = wildcardNamespaces;
+        }
+
+        static CompiledList compile(Set<String> raw) {
+            if (raw == null || raw.isEmpty()) return EMPTY;
+            java.util.HashSet<String> exact = new java.util.HashSet<>();
+            java.util.HashSet<String> wildcards = new java.util.HashSet<>();
+            for (String entry : raw) {
+                if (entry == null || entry.isEmpty()) continue;
+                if (entry.endsWith(WILDCARD_SUFFIX) && entry.length() > WILDCARD_SUFFIX.length()) {
+                    wildcards.add(entry.substring(0, entry.length() - WILDCARD_SUFFIX.length()));
+                } else {
+                    exact.add(entry);
+                }
+            }
+            return new CompiledList(Set.copyOf(exact), Set.copyOf(wildcards));
+        }
+
+        boolean matches(String entityTypeId) {
+            if (entityTypeId == null || entityTypeId.isEmpty()) return false;
+            if (exactIds.contains(entityTypeId)) return true;
+            if (wildcardNamespaces.isEmpty()) return false;
+            String namespace = namespaceOf(entityTypeId);
+            return namespace != null && wildcardNamespaces.contains(namespace);
+        }
+    }
 }
