@@ -116,25 +116,22 @@ public final class PetGuiNbtSmokeTest {
 
     private static void testFullListBatching() {
         requireBatchSizes(0, 0);
-        requireSingleEntryPackets(16);
-        requireSingleEntryPackets(17);
-        List<SyncPetDataPacket> packets = requireSingleEntryPackets(33);
+        requireBatchSizes(33, 33);
+        List<SyncPetDataPacket> packets = requireBatchSizes(70, 64, 6);
 
         require(packets.get(0).isFirstBatch(), "first packet was not marked as the first batch");
         require(!packets.get(0).isLastBatch(), "first packet was incorrectly marked as the last batch");
-        require(!packets.get(1).isFirstBatch(), "middle packet was incorrectly marked as the first batch");
-        require(!packets.get(1).isLastBatch(), "middle packet was incorrectly marked as the last batch");
         SyncPetDataPacket lastPacket = packets.get(packets.size() - 1);
         require(!lastPacket.isFirstBatch(), "last packet was incorrectly marked as the first batch");
         require(lastPacket.isLastBatch(), "last packet was not marked as the last batch");
 
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            SyncPetDataPacket.encode(packets.get(1), buffer);
+            SyncPetDataPacket.encode(packets.get(0), buffer);
             SyncPetDataPacket decoded = SyncPetDataPacket.decode(buffer);
-            require(decoded.getFullList().size() == 1, "codec changed the batch size");
-            require(!decoded.isFirstBatch() && !decoded.isLastBatch(),
-                    "codec changed the middle-batch markers");
+            require(decoded.getFullList().size() == 64, "codec changed the batch size");
+            require(decoded.isFirstBatch() && !decoded.isLastBatch(),
+                    "codec changed the first-batch markers");
         } finally {
             buffer.release();
         }

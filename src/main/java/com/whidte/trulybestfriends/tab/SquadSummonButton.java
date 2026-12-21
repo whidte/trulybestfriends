@@ -2,8 +2,6 @@ package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.network.SummonTeamPacket;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.NotNull;
@@ -11,7 +9,7 @@ import org.jetbrains.annotations.NotNull;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
 /** 用于召唤已选队伍全部成员的居中按钮。 */
-class SquadSummonButton extends AbstractWidget {
+class SquadSummonButton extends TabWidget {
 
     private static final Component LABEL = Component.translatable("trulybestfriends.action.squad_summon");
     private static final int ICON_SIZE = 16;
@@ -21,22 +19,19 @@ class SquadSummonButton extends AbstractWidget {
     private static final int FRAME_HOVERED_V = 20;
     private static final int FRAME_DISABLED_V = 40;
 
-    private final TrulyScreen screen;
     private final HoverDelay hoverDelay = new HoverDelay();
     private long lastClickTick;
 
     SquadSummonButton(int x, int y, TrulyScreen screen) {
-        super(x, y, SQUAD_SUMMON_BUTTON_SIZE, SQUAD_SUMMON_BUTTON_SIZE, LABEL);
-        this.screen = screen;
+        super(x, y, SQUAD_SUMMON_BUTTON_SIZE, SQUAD_SUMMON_BUTTON_SIZE, screen, LABEL);
     }
 
     @Override
     protected void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         this.active = !screen.selectedTeamSlots().isEmpty()
                 && !screen.isButtonCooldownActive(lastClickTick);
-        int frameV = !active ? FRAME_DISABLED_V
-                : isHovered() ? FRAME_HOVERED_V : FRAME_NORMAL_V;
-        graphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, width, height, 256, 256);
+        blitWidgetFrame(graphics, !active ? FRAME_DISABLED_V
+                : isHovered() ? FRAME_HOVERED_V : FRAME_NORMAL_V);
 
         int iconX = getX() + (width - ICON_SIZE) / 2 + ICON_VISUAL_OFFSET_X;
         int iconY = getY() + (height - ICON_SIZE) / 2 + ICON_VISUAL_OFFSET_Y;
@@ -44,6 +39,7 @@ class SquadSummonButton extends AbstractWidget {
                 0, 0, ICON_SIZE, ICON_SIZE, ICON_SIZE, ICON_SIZE);
     }
 
+    @Override
     void renderTooltip(@NotNull GuiGraphics graphics, int mouseX, int mouseY) {
         if (hoverDelay.isReady(visible && isHovered() ? this : null)) {
             graphics.renderTooltip(screen.font(), LABEL, mouseX, mouseY);
@@ -55,10 +51,5 @@ class SquadSummonButton extends AbstractWidget {
         if (screen.selectedTeamSlots().isEmpty() || screen.isButtonCooldownActive(lastClickTick)) return;
         lastClickTick = screen.currentGameTick();
         PacketDistributor.sendToServer(new SummonTeamPacket(screen.selectedTeamIndex()));
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
     }
 }

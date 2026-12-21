@@ -3,26 +3,24 @@ package com.whidte.trulybestfriends.tab;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.ReviveCostResolver;
 import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
-import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
 import com.whidte.trulybestfriends.network.RevivePetPacket;
 import com.whidte.trulybestfriends.network.TeleportPetToPlayerPacket;
-import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.registries.BuiltInRegistries;
 import org.jetbrains.annotations.NotNull;
+
+import java.util.Objects;
+import java.util.UUID;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
@@ -30,26 +28,28 @@ import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
  * 左下角按钮。普通模式：召唤已收回的宠物。死亡模式：复活已死亡的宠物（消耗物品）。
  * 使用当前 Minecraft 按钮 sprite 表示普通、悬停和禁用状态。
  */
-class SummonToPlayerButton extends AbstractWidget {
+class SummonToPlayerButton extends TabWidget {
     private static final int BUTTON_HEIGHT = 20;
     private static final int COLOR_DISABLED = 0x555555;
     private static final int COLOR_NORMAL = 0xFFFFFF;
     private static final int COLOR_HOVERED = 0xFFFF55;
     private static final int COLOR_REVIVE_OK = 0x55FF55;
 
-    private final TrulyScreen screen;
     private long lastClickTick;
+    private UUID cachedReviveUuid;
+    private CompoundTag cachedReviveNbt;
+    private int cachedReviveInvChanges = -1;
+    private int cachedReviveCheckSecond = -1;
+    private boolean cachedHasReviveItems;
 
     public SummonToPlayerButton(int x, int y, int width, TrulyScreen screen) {
-        super(x, y, width, BUTTON_HEIGHT, Component.empty());
-        this.screen = screen;
+        super(x, y, width, BUTTON_HEIGHT, screen, Component.empty());
     }
 
-    /** 白名单中的实体类型无法通过本模组复活。 */
+    /** 白名单或全局自然死亡下的实体无法通过本模组复活。 */
     private boolean isPetNotRevivable() {
         CompoundTag nbt = screen.getSelectedNbt();
-        return nbt != null && nbt.contains("EntityType")
-                && Config.isNoReviveEntity(nbt.getString("EntityType"));
+        return nbt != null && Config.isNoReviveEntity(nbt.getString("EntityType"));
     }
 
     private boolean isPetOnShoulder() {
@@ -72,19 +72,35 @@ class SummonToPlayerButton extends AbstractWidget {
         return Math.max(0, remaining);
     }
 
-    /** 检查本地玩家背包中是否有足够的复活物品。创造模式玩家始终通过。 */
+    /** 检查本地玩家背包中是否有足够的复活物品。创造模式玩家或免费复活始终通过。 */
     private boolean hasReviveItems() {
         var player = screen.getMinecraft().player;
         if (player == null) return false;
-        if (!Config.isReviveItemRequired()) return true;
-        if (player.isCreative()) return true;
-        var item = BuiltInRegistries.ITEM.get(ResourceLocation.tryParse(Config.reviveItem));
-        if (item == null) return false;
-        if (PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), Config.reviveItemCount)) {
-            return true;
-        }
+        UUID uuid = screen.getSelectedUuid();
         CompoundTag nbt = screen.getSelectedNbt();
-        return nbt != null && nbt.getBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG);
+        int invChanges = player.getInventory().getTimesChanged();
+        int checkSecond = player.tickCount / 20;
+        if (Objects.equals(cachedReviveUuid, uuid)
+                && cachedReviveNbt == nbt
+                && cachedReviveInvChanges == invChanges
+                && cachedReviveCheckSecond == checkSecond) {
+            return cachedHasReviveItems;
+        }
+        ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
+        boolean result;
+        if (cost.isFree() || player.isCreative()) {
+            result = true;
+        } else {
+            var item = resolveReviveItem(cost);
+            result = item != null && (PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), cost.count())
+                    || (nbt != null && nbt.getBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG)));
+        }
+        cachedReviveUuid = uuid;
+        cachedReviveNbt = nbt;
+        cachedReviveInvChanges = invChanges;
+        cachedReviveCheckSecond = checkSecond;
+        cachedHasReviveItems = result;
+        return result;
     }
 
     @Override
@@ -97,8 +113,8 @@ class SummonToPlayerButton extends AbstractWidget {
         boolean itemForm = screen.isSelectedPetItemForm();
         boolean cooldown = screen.isButtonCooldownActive(lastClickTick);
         boolean recallCooldown = isRecallCooldownActive();
-        boolean hasItems = hasReviveItems();
         boolean notRevivable = dead && isPetNotRevivable();
+        boolean hasItems = !dead || notRevivable || hasReviveItems();
         long reviveCooldownRemainingMs = dead ? getReviveCooldownRemainingMs() : 0;
         boolean reviveCooldown = reviveCooldownRemainingMs > 0;
 
@@ -130,20 +146,8 @@ class SummonToPlayerButton extends AbstractWidget {
             label = Component.translatable("trulybestfriends.summon_to_player.label");
         }
 
-        int color;
-        if (notRevivable) {
-            color = COLOR_DISABLED;
-        } else if (dead) {
-            color = !hasItems || cooldown || reviveCooldown ? COLOR_DISABLED : COLOR_REVIVE_OK;
-        } else if ((recalled || itemForm) && recallCooldown) {
-            color = COLOR_DISABLED;
-        } else if (onShoulder || cooldown) {
-            color = COLOR_DISABLED;
-        } else if (isHovered()) {
-            color = COLOR_HOVERED;
-        } else {
-            color = COLOR_NORMAL;
-        }
+        int color = !this.active ? COLOR_DISABLED
+                : (dead ? COLOR_REVIVE_OK : (isHovered() ? COLOR_HOVERED : COLOR_NORMAL));
 
         var font = screen.font();
         int maxTextWidth = width - 2;
@@ -218,10 +222,5 @@ class SummonToPlayerButton extends AbstractWidget {
                 ? new DirectTeleportPetToPlayerPacket(screen.getSelectedUuid())
                 : new TeleportPetToPlayerPacket(screen.getSelectedUuid()));
         SummonKeyHandler.rememberSummon(screen.getSelectedUuid());
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
     }
 }

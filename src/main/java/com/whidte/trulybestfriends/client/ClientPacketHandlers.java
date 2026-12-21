@@ -54,9 +54,8 @@ public final class ClientPacketHandlers {
     }
 
     public static void handle(SyncPetDataPacket packet, IPayloadContext context) {
-        final SyncPetDataPacket received = packet;
         context.enqueueWork(() -> {
-            SyncPetDataPacket applyPacket = received;
+            SyncPetDataPacket applyPacket = packet;
             if (applyPacket.getMode() == SyncPetDataPacket.MODE_FRAGMENT) {
                 SyncPetDataPacket complete = SyncPetDataPacket.collectFragment(applyPacket);
                 if (complete == null) return;

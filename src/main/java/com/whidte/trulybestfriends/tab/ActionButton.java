@@ -10,8 +10,6 @@ import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -23,18 +21,15 @@ import java.util.UUID;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
-class ActionButton extends AbstractWidget {
-	private static final ResourceLocation ICON_RECALL = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/empty_bottle.png");
-	private static final ResourceLocation ICON_SUMMON = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/world_in_a_bottle.png");
-	private static final ResourceLocation ICON_AREA_RECALL = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/absorption_bottle.png");
+class ActionButton extends TabWidget {
+	private static final ResourceLocation ICON_RECALL = guiTexture("empty_bottle");
+	private static final ResourceLocation ICON_AREA_RECALL = guiTexture("absorption_bottle");
 	private static final int ICON_SIZE = 16;
 
-	private final TrulyScreen screen;
 	private final HoverDelay hoverDelay = new HoverDelay();
 
 	public ActionButton(int x, int y, TrulyScreen screen) {
-		super(x, y, 20, 20, Component.empty());
-		this.screen = screen;
+		super(x, y, 20, 20, screen, Component.empty());
 	}
 
 	private long getLastClickTime() {
@@ -85,29 +80,16 @@ class ActionButton extends AbstractWidget {
 		boolean recalled = screen.isSelectedPetRecalled();
 		this.active = shiftHeld || !dead;
 
-		int frameV;
-		if (dead && !shiftHeld) {
-			frameV = 40;
-		} else {
-			frameV = isHovered() ? 20 : 0;
-		}
-		guiGraphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, 20, 20, 256, 256);
+		blitWidgetFrame(guiGraphics, dead && !shiftHeld ? 40 : (isHovered() ? 20 : 0));
 
 		// 居中 16x16 图标
-		ResourceLocation icon;
-		if (shiftHeld) {
-			icon = ICON_AREA_RECALL;
-		} else if (recalled || itemForm) {
-			icon = ICON_SUMMON;
-		} else {
-			icon = ICON_RECALL;
-		}
+		ResourceLocation icon = shiftHeld ? ICON_AREA_RECALL
+				: (recalled || itemForm ? WORLD_IN_A_BOTTLE_ICON : ICON_RECALL);
 		int iconX = getX() + (width - ICON_SIZE) / 2;
 		int iconY = getY() + (height - ICON_SIZE) / 2;
 		guiGraphics.blit(icon, iconX, iconY, 0, 0, ICON_SIZE, ICON_SIZE, ICON_SIZE, ICON_SIZE);
 
-		boolean hovered = mouseX >= getX() && mouseX <= getX() + width
-				&& mouseY >= getY() && mouseY <= getY() + height;
+		boolean hovered = isPointInside(mouseX, mouseY);
 		boolean tooltipReady = hoverDelay.isReady(hovered ? this : null);
 		if (hovered) {
 			if (shiftHeld || tooltipReady) {
@@ -180,11 +162,6 @@ class ActionButton extends AbstractWidget {
 		}
 
 		return false;
-	}
-
-	@Override
-	protected void updateWidgetNarration(NarrationElementOutput narration) {
-		this.defaultButtonNarrationText(narration);
 	}
 
 	private Component getAreaRecallTooltip() {

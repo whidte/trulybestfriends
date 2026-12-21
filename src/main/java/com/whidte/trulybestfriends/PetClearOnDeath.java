@@ -57,7 +57,8 @@ public final class PetClearOnDeath {
                 boolean deletedFile = Files.deleteIfExists(ownerDir.resolve(fileName));
                 CompoundTag updatedTeam = removePetFromTeam(ownerDir, petUUID);
                 if (deletedFile || updatedTeam != null) {
-                    UUID dirOwner = parseOwnerDirUuid(ownerDir);
+                    UUID dirOwner = ownerDir.getFileName() != null
+                            ? TbfOwnerTag.parse(ownerDir.getFileName().toString()) : null;
                     if (dirOwner != null) {
                         if (affectedOwners != null) affectedOwners.add(dirOwner);
                         if (updatedTeam != null && updatedTeams != null) {
@@ -119,16 +120,6 @@ public final class PetClearOnDeath {
             else indexTag.put(playerName, playerTag);
         }
         return changed;
-    }
-
-    private static UUID parseOwnerDirUuid(Path ownerDir) {
-        Path fileName = ownerDir.getFileName();
-        if (fileName == null) return null;
-        try {
-            return UUID.fromString(fileName.toString());
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
     }
 
     private static CompoundTag removePetFromTeam(Path ownerDir, UUID petUUID) {

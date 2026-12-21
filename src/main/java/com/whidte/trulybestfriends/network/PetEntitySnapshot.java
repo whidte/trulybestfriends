@@ -1,6 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.TbfOwnerTag;
+import com.whidte.trulybestfriends.compat.L2AttributeTooltipCompat;
 import com.whidte.trulybestfriends.compat.SableCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.core.Holder;
@@ -27,29 +28,35 @@ public final class PetEntitySnapshot {
     private static final String UPSTREAM_OWNER_KEY = TbfOwnerTag.LEGACY_KEY;
 
     public static final String ATTRIBUTE_SNAPSHOT_TAG = "TBF_Attributes";
+    public static final String ATTRIBUTE_DETAILS_TAG = "TBF_AttributeDetails";
 
     private PetEntitySnapshot() {}
 
     public static void writeAttributeSnapshot(LivingEntity living, CompoundTag nbt) {
         CompoundTag stats = new CompoundTag();
-        putAttr(living, stats, "max_health", Attributes.MAX_HEALTH);
-        putAttr(living, stats, "armor", Attributes.ARMOR);
-        putAttr(living, stats, "armor_toughness", Attributes.ARMOR_TOUGHNESS);
-        putAttr(living, stats, "movement_speed", Attributes.MOVEMENT_SPEED);
-        putAttr(living, stats, "flying_speed", Attributes.FLYING_SPEED);
-        putAttr(living, stats, "attack_damage", Attributes.ATTACK_DAMAGE);
+        CompoundTag details = new CompoundTag();
+        putAttr(living, stats, details, "max_health", Attributes.MAX_HEALTH);
+        putAttr(living, stats, details, "armor", Attributes.ARMOR);
+        putAttr(living, stats, details, "armor_toughness", Attributes.ARMOR_TOUGHNESS);
+        putAttr(living, stats, details, "movement_speed", Attributes.MOVEMENT_SPEED);
+        putAttr(living, stats, details, "flying_speed", Attributes.FLYING_SPEED);
+        putAttr(living, stats, details, "attack_damage", Attributes.ATTACK_DAMAGE);
         if (living.getAttributes().hasAttribute(Attributes.JUMP_STRENGTH)) {
             double jump = living.getAttributeValue(Attributes.JUMP_STRENGTH);
             if (living instanceof PlayerRideableJumping || Math.abs(jump - 0.42) > 1.0e-4) {
                 stats.putDouble("jump_strength", jump);
+                L2AttributeTooltipCompat.writeDetail(living, details, "jump_strength", Attributes.JUMP_STRENGTH);
             }
         }
         if (!stats.isEmpty()) nbt.put(ATTRIBUTE_SNAPSHOT_TAG, stats);
+        if (!details.isEmpty()) nbt.put(ATTRIBUTE_DETAILS_TAG, details);
     }
 
-    private static void putAttr(LivingEntity living, CompoundTag stats, String key, Holder<Attribute> attr) {
+    private static void putAttr(LivingEntity living, CompoundTag stats, CompoundTag details,
+                                String key, Holder<Attribute> attr) {
         if (living.getAttributes().hasAttribute(attr)) {
             stats.putDouble(key, living.getAttributeValue(attr));
+            L2AttributeTooltipCompat.writeDetail(living, details, key, attr);
         }
     }
 
@@ -72,7 +79,8 @@ public final class PetEntitySnapshot {
         nbt.putString("EntityType", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
         nbt.putString("Dimension", level.dimension().location().toString());
         SableCompat.captureSubLevelInfo(nbt, level, entity.position());
-        return copyRootEntityOnly(nbt);
+        nbt.remove("Passengers");
+        return nbt;
     }
 
     /**

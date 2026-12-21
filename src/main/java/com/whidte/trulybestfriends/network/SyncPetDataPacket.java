@@ -7,6 +7,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -43,7 +44,7 @@ public class SyncPetDataPacket implements CustomPacketPayload {
     public static final int MODE_DELETE = 2;
     /** 当逻辑数据包超过传输上限时使用的纯传输模式。 */
     public static final int MODE_FRAGMENT = 3;
-    public static final int MAX_FULL_LIST_ENTRIES = 1;
+    public static final int MAX_FULL_LIST_ENTRIES = 64;
     /** 单个自定义数据包的最大编码数据包大小（30 KiB）。 */
     public static final int MAX_PACKET_BYTES = 30 * 1024;
     /* 为分片头和自定义数据包外层预留空间。 */
@@ -92,7 +93,7 @@ public class SyncPetDataPacket implements CustomPacketPayload {
         this.fragmentData = fragmentData;
     }
 
-    /** 把完整快照拆分为有序的数据包，每个数据包恰好包含一个宠物。 */
+    /** 把完整快照按条目数与线缆字节预算贪心合包发送，减少小快照的包数量。 */
     public static List<SyncPetDataPacket> fullListBatches(ListTag list) {
         List<SyncPetDataPacket> packets = new ArrayList<>();
         if (list.isEmpty()) {
@@ -100,13 +101,27 @@ public class SyncPetDataPacket implements CustomPacketPayload {
             return packets;
         }
 
-        for (int offset = 0; offset < list.size(); offset += MAX_FULL_LIST_ENTRIES) {
-            ListTag batch = new ListTag();
-            int end = Math.min(offset + MAX_FULL_LIST_ENTRIES, list.size());
-            for (int i = offset; i < end; i++) {
-                batch.add(list.get(i).copy());
+        List<ListTag> batches = new ArrayList<>();
+        ListTag current = new ListTag();
+        long currentBytes = HOLDER_OVERHEAD_UPPER_BOUND;
+        for (int i = 0; i < list.size(); i++) {
+            Tag entry = list.get(i);
+            long entryBytes = nbtSizeUpperBound(entry);
+            boolean overflowsBytes = entryBytes == Long.MAX_VALUE
+                    || currentBytes + entryBytes > MAX_LOGICAL_PACKET_BYTES;
+            if (!current.isEmpty() && (current.size() >= MAX_FULL_LIST_ENTRIES || overflowsBytes)) {
+                batches.add(current);
+                current = new ListTag();
+                currentBytes = HOLDER_OVERHEAD_UPPER_BOUND;
             }
-            packets.add(fullListBatch(batch, offset == 0, end == list.size()));
+            current.add(entry);
+            currentBytes = (entryBytes == Long.MAX_VALUE || currentBytes == Long.MAX_VALUE)
+                    ? Long.MAX_VALUE : currentBytes + entryBytes;
+        }
+        if (!current.isEmpty()) batches.add(current);
+
+        for (int i = 0; i < batches.size(); i++) {
+            packets.add(fullListBatch(batches.get(i), i == 0, i == batches.size() - 1));
         }
         return packets;
     }
@@ -127,6 +142,12 @@ public class SyncPetDataPacket implements CustomPacketPayload {
     /** 宠物删除通知。 */
     public static SyncPetDataPacket delete(UUID uuid) {
         return new SyncPetDataPacket(MODE_DELETE, uuid, null, null, System.currentTimeMillis(), true, true);
+    }
+
+    /** 清理同步追踪记录并向客户端推送删除通知。 */
+    static void forgetAndDelete(ServerPlayer player, UUID petUuid) {
+        PetSyncTracker.forgetPet(player.getUUID(), petUuid);
+        sendToPlayer(player, delete(petUuid));
     }
 
     /**
@@ -273,10 +294,14 @@ public class SyncPetDataPacket implements CustomPacketPayload {
     }
 
     public static SyncPetDataPacket decode(FriendlyByteBuf buf) {
+        return decode(buf, null);
+    }
+
+    private static SyncPetDataPacket decode(FriendlyByteBuf buf, NbtAccounter accounter) {
         int mode = buf.readVarInt();
         return switch (mode) {
             case MODE_FULL_LIST -> {
-                Tag tag = buf.readNbt();
+                Tag tag = accounter != null ? buf.readNbt(accounter) : buf.readNbt();
                 ListTag list = new ListTag();
                 long serverTime = System.currentTimeMillis();
                 boolean firstBatch = true;
@@ -292,7 +317,7 @@ public class SyncPetDataPacket implements CustomPacketPayload {
             }
             case MODE_UPDATE -> {
                 UUID uuid = buf.readUUID();
-                Tag tag = buf.readNbt();
+                Tag tag = accounter != null ? buf.readNbt(accounter) : buf.readNbt();
                 CompoundTag nbt = new CompoundTag();
                 long serverTime = System.currentTimeMillis();
                 if (tag instanceof CompoundTag ct) {
@@ -350,9 +375,12 @@ public class SyncPetDataPacket implements CustomPacketPayload {
         CLIENT_FRAGMENTS.remove(packet.fragmentId, accumulator);
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.wrappedBuffer(accumulator.join()));
         try {
-            SyncPetDataPacket complete = decode(buffer);
+            SyncPetDataPacket complete = decode(buffer, NbtAccounter.unlimitedHeap());
             if (complete.mode != packet.originalMode) return null;
             return complete;
+        } catch (RuntimeException e) {
+            trulybestfriends.LOGGER.warn("Failed to decode reassembled sync packet {}", packet.fragmentId, e);
+            return null;
         } finally {
             buffer.release();
         }

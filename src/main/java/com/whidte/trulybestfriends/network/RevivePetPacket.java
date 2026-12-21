@@ -3,12 +3,12 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.ReviveCostResolver;
 import com.whidte.trulybestfriends.ReviveProtection;
 import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -22,43 +22,33 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
+import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.UUID;
 
 /** 客户端 -> 服务端：从玩家背包中消耗物品并复活一只死亡宠物。 */
-public class RevivePetPacket implements CustomPacketPayload {
+public record RevivePetPacket(UUID petUuid) implements CustomPacketPayload {
     private static final byte TOTEM_ACTIVATION_EVENT = 35;
     private static final int REVIVE_INVULNERABILITY_TICKS = 20;
-    public static final Type<RevivePetPacket> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(trulybestfriends.MODID, "revive_pet"));
-    public static final StreamCodec<FriendlyByteBuf, RevivePetPacket> STREAM_CODEC = StreamCodec.of((buf, packet) -> encode(packet, buf), RevivePetPacket::decode);
-    @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
-    private final UUID petUuid;
+    public static final Type<RevivePetPacket> TYPE = PacketSupport.type("revive_pet");
+    public static final StreamCodec<FriendlyByteBuf, RevivePetPacket> STREAM_CODEC =
+            PacketSupport.uuidCodec(RevivePetPacket::petUuid, RevivePetPacket::new);
 
-    public RevivePetPacket(UUID petUuid) {
-        this.petUuid = petUuid;
-    }
-
-    public static void encode(RevivePetPacket packet, FriendlyByteBuf buf) {
-        buf.writeUUID(packet.petUuid);
-    }
-
-    public static RevivePetPacket decode(FriendlyByteBuf buf) {
-        return new RevivePetPacket(buf.readUUID());
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
     public static void handle(RevivePetPacket packet, IPayloadContext context) {
-        context.enqueueWork(() -> {
-            ServerPlayer player = (ServerPlayer) context.player();
-            if (player == null) return;
-            revivePet(player, packet.petUuid, false);
-        });
+        PacketSupport.onServer(context, player -> revivePet(player, packet.petUuid, false));
     }
 
     /**
@@ -81,8 +71,8 @@ public class RevivePetPacket implements CustomPacketPayload {
             // 仅在确实死亡时才复活
             if (!PetDeathState.isDeadSnapshot(nbt)) return false;
 
-            // 白名单中的实体类型无法通过本模组复活
-            if (nbt.contains("EntityType") && Config.isNoReviveEntity(nbt.getString("EntityType"))) {
+            // 白名单或全局自然死亡下的实体无法通过本模组复活
+            if (Config.isNoReviveEntity(nbt.getString("EntityType"))) {
                 player.sendSystemMessage(net.minecraft.network.chat.Component
                         .translatable("trulybestfriends.revive.not_revivable")
                         .withStyle(net.minecraft.ChatFormatting.RED));
@@ -107,8 +97,9 @@ public class RevivePetPacket implements CustomPacketPayload {
                 return false;
             }
 
+            ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
             // 先校验；仅在复活确实成功后才消耗。
-            if (!free && !player.isCreative() && !hasItems(player)) return false;
+            if (!free && !player.isCreative() && !hasItems(player, cost)) return false;
             CompoundTag deadSnapshot = nbt.copy();
 
             // 首先把保存的位置更新为玩家附近的安全点，
@@ -132,19 +123,13 @@ public class RevivePetPacket implements CustomPacketPayload {
 
             // 持久化复活后的 NBT，然后把宠物直接召唤进世界
             PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-            UUID ownerHint = PetIOUtil.ownerFromPetFile(nbtFile);
             if (!TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level,
-                    ownerHint != null ? ownerHint : player.getUUID())) {
-                try {
-                    PetIOUtil.writePetState(nbtFile, deadSnapshot, level, petUuid);
-                } catch (IOException rollbackError) {
-                    trulybestfriends.LOGGER.error("Failed to roll back revive for {}: {}",
-                            petUuid, rollbackError.getMessage(), rollbackError);
-                }
+                    PetIOUtil.ownerHintFor(nbtFile, player))) {
+                PetIOUtil.tryWritePetState(nbtFile, deadSnapshot, level, petUuid, "roll back revive");
                 return false;
             }
             discardLoadedCopiesOutside(player.server, petUuid, level);
-            if (!free && !player.isCreative()) consumeItems(player);
+            if (!free && !player.isCreative()) consumeItems(player, cost);
             trulybestfriends.clearPetDeathTime(petUuid);
             ModularGolemsCompat.invalidateCache(petUuid);
             completeRevive(level, petUuid);
@@ -160,56 +145,32 @@ public class RevivePetPacket implements CustomPacketPayload {
      * 创建一个临时实体以获取准确的碰撞箱尺寸。
      */
     private static void writeSafePosNearPlayer(CompoundTag nbt, ServerPlayer player, ServerLevel level) {
-        float bbW = 0.6f;
-        float bbH = 1.8f;
         Entity tempEntity = null;
-
-        // 尝试创建临时实体以获取准确尺寸
         String typeKey = nbt.getString("EntityType");
         if (!typeKey.isEmpty()) {
-            EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.get(ResourceLocation.tryParse(typeKey));
-            if (type != null) {
-                tempEntity = type.create(level);
-                if (tempEntity instanceof LivingEntity le) {
-                    bbW = le.getBbWidth();
-                    bbH = le.getBbHeight();
-                }
-            }
+            ResourceLocation id = ResourceLocation.tryParse(typeKey);
+            EntityType<?> type = id != null ? BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null) : null;
+            if (type != null) tempEntity = type.create(level);
         }
-
-        float halfWidth = bbW / 2f;
-        int radius = Math.max(1, (int) Math.ceil(bbW));
-        Vec3 safePosition = tempEntity != null
-                ? PetIOUtil.findSafePositionNearPlayer(level, player, tempEntity, radius, 6, 16)
-                : PetIOUtil.findSafePositionNearPlayer(level, player, halfWidth, bbH, radius, 6, 16);
+        Vec3 safePosition = PetIOUtil.findSafeOrPlayerPos(level, player, tempEntity);
         if (tempEntity != null) tempEntity.discard();
+        PetIOUtil.writePosList(nbt, safePosition.x, safePosition.y, safePosition.z);
+    }
 
-        // 与召唤兜底保持一致：不存在有效可站立位置时不要向上移动。
-        double safeX = safePosition != null ? safePosition.x : player.getX();
-        double safeY = safePosition != null
-                ? safePosition.y
-                : player.getY();
-        double safeZ = safePosition != null ? safePosition.z : player.getZ();
-
-        net.minecraft.nbt.ListTag pos = new net.minecraft.nbt.ListTag();
-        pos.add(net.minecraft.nbt.DoubleTag.valueOf(safeX));
-        pos.add(net.minecraft.nbt.DoubleTag.valueOf(safeY));
-        pos.add(net.minecraft.nbt.DoubleTag.valueOf(safeZ));
-        nbt.put("Pos", pos);
+    private static MobEffectInstance[] createTotemEffects() {
+        return new MobEffectInstance[] {
+                new MobEffectInstance(MobEffects.REGENERATION, 900, 1),
+                new MobEffectInstance(MobEffects.ABSORPTION, 100, 1),
+                new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 800, 0)
+        };
     }
 
     /** 把原版不死图腾的状态效果写入宠物的 NBT。 */
     static void applyTotemEffects(CompoundTag nbt) {
-        // 对应 LivingEntity#checkTotemDeathProtection 的效果：
-        //   生命恢复 II， 45s（900 ticks）
-        //   伤害吸收 II， 5s（100 ticks）
-        //   抗火，40s（800 ticks）
         ListTag activeEffects = new ListTag();
-
-        activeEffects.add(saveEffect(new MobEffectInstance(MobEffects.REGENERATION, 900, 1)));
-        activeEffects.add(saveEffect(new MobEffectInstance(MobEffects.ABSORPTION, 100, 1)));
-        activeEffects.add(saveEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 800, 0)));
-
+        for (MobEffectInstance effect : createTotemEffects()) {
+            activeEffects.add(effect.save());
+        }
         replaceActiveEffects(nbt, activeEffects);
     }
 
@@ -221,7 +182,10 @@ public class RevivePetPacket implements CustomPacketPayload {
     private static void completeRevive(ServerLevel level, UUID petUuid) {
         Entity revived = level.getEntity(petUuid);
         if (revived instanceof LivingEntity living) {
-            applyFreshTotemEffects(living);
+            living.removeAllEffects();
+            for (MobEffectInstance effect : createTotemEffects()) {
+                living.addEffect(effect);
+            }
             ReviveProtection.grant(living, REVIVE_INVULNERABILITY_TICKS);
             level.broadcastEntityEvent(living, TOTEM_ACTIVATION_EVENT);
         } else {
@@ -229,42 +193,47 @@ public class RevivePetPacket implements CustomPacketPayload {
         }
     }
 
-    /** 清除所有死亡前效果，并授予一套全新的图腾效果。 */
-    private static void applyFreshTotemEffects(LivingEntity living) {
-        living.removeAllEffects();
-        living.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 900, 1));
-        living.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 100, 1));
-        living.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 800, 0));
-    }
-
-    private static Tag saveEffect(MobEffectInstance instance) {
-        return instance.save();
-    }
-
     public static final String HAS_REVIVE_ITEMS_TAG = "TBF_HasReviveItems";
 
-    public static boolean hasReviveItems(ServerPlayer player) {
-        return player.isCreative() || hasItems(player);
+    public static boolean hasReviveItems(ServerPlayer player, @Nullable CompoundTag nbt) {
+        return hasReviveItems(player, nbt, null);
     }
 
-    private static boolean hasItems(ServerPlayer player) {
-        if (!Config.isReviveItemRequired()) return true;
-        var item = BuiltInRegistries.ITEM.get(ResourceLocation.tryParse(Config.reviveItem));
+    public static boolean hasReviveItems(
+            ServerPlayer player, @Nullable CompoundTag nbt, @Nullable Map<String, Integer> itemCountCache) {
+        if (player.isCreative()) return true;
+        ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
+        if (cost.isFree()) return true;
+        Item item = resolveItem(cost.itemId());
         if (item == null) return false;
-        return PlayerInventoryScanner.hasMatchingItems(
-                player,
-                stack -> stack.is(item),
-                Config.reviveItemCount);
+        if (itemCountCache != null) {
+            int required = cost.count();
+            int owned = itemCountCache.computeIfAbsent(cost.itemId(),
+                    id -> PlayerInventoryScanner.countMatchingItems(player, stack -> stack.is(item), required));
+            return owned >= required;
+        }
+        return PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), cost.count());
     }
 
-    private static boolean consumeItems(ServerPlayer player) {
-        if (!Config.isReviveItemRequired()) return true;
-        var item = BuiltInRegistries.ITEM.get(ResourceLocation.tryParse(Config.reviveItem));
-        if (item == null) return false;
-        return PlayerInventoryScanner.consumeMatchingItems(
-                player,
-                stack -> stack.is(item),
-                Config.reviveItemCount);
+    @Nullable
+    private static Item resolveItem(@Nullable String itemId) {
+        if (itemId == null || itemId.isBlank()) return null;
+        ResourceLocation id = ResourceLocation.tryParse(itemId);
+        if (id == null) return null;
+        Item item = BuiltInRegistries.ITEM.get(id);
+        return item == null || item == Items.AIR ? null : item;
+    }
+
+    private static boolean hasItems(ServerPlayer player, ReviveCostResolver.ReviveCost cost) {
+        if (cost.isFree()) return true;
+        Item item = resolveItem(cost.itemId());
+        return item != null && PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), cost.count());
+    }
+
+    private static boolean consumeItems(ServerPlayer player, ReviveCostResolver.ReviveCost cost) {
+        if (cost.isFree()) return true;
+        Item item = resolveItem(cost.itemId());
+        return item != null && PlayerInventoryScanner.consumeMatchingItems(player, stack -> stack.is(item), cost.count());
     }
 
     private static void discardLoadedCopiesOutside(MinecraftServer server, UUID petUuid, ServerLevel targetLevel) {

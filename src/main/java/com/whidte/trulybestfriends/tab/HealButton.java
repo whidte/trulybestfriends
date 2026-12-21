@@ -3,8 +3,6 @@ package com.whidte.trulybestfriends.tab;
 import com.whidte.trulybestfriends.network.HealPetPacket;
 import com.whidte.trulybestfriends.network.PetHealingManager;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -17,13 +15,11 @@ import java.util.List;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
-class HealButton extends AbstractWidget {
-    private final TrulyScreen screen;
+class HealButton extends TabWidget {
     private final HoverDelay hoverDelay = new HoverDelay();
 
     HealButton(int x, int y, TrulyScreen screen) {
-        super(x, y, 20, 20, Component.translatable("effect.minecraft.regeneration"));
-        this.screen = screen;
+        super(x, y, 20, 20, screen, Component.translatable("effect.minecraft.regeneration"));
     }
 
     @Override
@@ -32,12 +28,10 @@ class HealButton extends AbstractWidget {
         boolean advanced = Screen.hasShiftDown();
         Component disabledReason = disabledReason(advanced);
         this.active = disabledReason == null;
-        int frameV = active ? (isHovered() ? 20 : 0) : 40;
-        graphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, 20, 20, 256, 256);
+        blitWidgetFrame(graphics, active ? (isHovered() ? 20 : 0) : 40);
         graphics.blit(REGENERATION_ICON, getX() + 1, getY() + 1, 0, 0,
                 HEAL_BUTTON_SIZE, HEAL_BUTTON_SIZE, HEAL_BUTTON_SIZE, HEAL_BUTTON_SIZE);
-        boolean hovered = mouseX >= getX() && mouseX <= getX() + width
-                && mouseY >= getY() && mouseY <= getY() + height;
+        boolean hovered = isPointInside(mouseX, mouseY);
         boolean tooltipReady = hoverDelay.isReady(hovered ? this : null);
         if (hovered) {
             CompoundTag nbt = screen.getSelectedNbt();
@@ -106,10 +100,5 @@ class HealButton extends AbstractWidget {
             lines.add(Component.translatable("trulybestfriends.heal.remaining", (remaining + 19) / 20));
         }
         return lines;
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        this.defaultButtonNarrationText(narration);
     }
 }

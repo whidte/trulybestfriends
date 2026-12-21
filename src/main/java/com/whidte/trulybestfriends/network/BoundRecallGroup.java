@@ -162,12 +162,10 @@ public final class BoundRecallGroup {
     public static List<BoundMember> loadGroupMembers(Path ownerDir, UUID groupId) {
         List<BoundMember> members = new ArrayList<>();
         if (ownerDir == null || groupId == null || !Files.isDirectory(ownerDir)) return members;
-        File[] files = ownerDir.toFile().listFiles((d, n) -> PetIOUtil.isPetDataFileName(n));
-        if (files == null) return members;
+        File[] files = PetIOUtil.listPetFiles(ownerDir);
         for (File file : files) {
             try {
-                String name = file.getName();
-                UUID uuid = UUID.fromString(name.substring(0, name.length() - 4));
+                UUID uuid = PetIOUtil.uuidFromPetFile(file);
                 CompoundTag nbt = NbtFileIO.readCompressed(file);
                 if (isBoundRecalled(nbt) && groupId.equals(getGroupId(nbt))) {
                     members.add(new BoundMember(uuid, file, nbt, getVehicleUuid(nbt), getSeatIndex(nbt)));
@@ -270,35 +268,20 @@ public final class BoundRecallGroup {
             CompoundTag nbt = member.nbt();
             backups.put(member.uuid(), nbt.copy());
 
-            if (PetDeathState.isDeadSnapshot(nbt)) {
-                nbt.remove("Recalled");
-                clearTags(nbt);
-                try {
-                    PetIOUtil.writePetState(member.file(), nbt, level, member.uuid());
-                    RequestPetDataPacket.syncStoredPetToPlayer(player, member.uuid());
-                    deadCleaned = true;
-                } catch (IOException e) {
-                    trulybestfriends.LOGGER.error("Failed to clear recalled dead bound pet {}: {}",
-                            member.uuid(), e.getMessage());
-                    failed.add(member);
-                }
-                continue;
-            }
-
             nbt.remove("Recalled");
             clearTags(nbt);
-            try {
-                PetIOUtil.writePetState(member.file(), nbt, level, member.uuid());
-            } catch (IOException e) {
-                trulybestfriends.LOGGER.error("Failed to clear recalled state for bound pet {}: {}",
-                        member.uuid(), e.getMessage());
+            if (!PetIOUtil.tryWritePetState(member.file(), nbt, level, member.uuid(), "clear recalled state for bound pet")) {
                 failed.add(member);
+                continue;
+            }
+            if (PetDeathState.isDeadSnapshot(nbt)) {
+                RequestPetDataPacket.syncStoredPetToPlayer(player, member.uuid());
+                deadCleaned = true;
                 continue;
             }
 
             Entity parent = member.vehicleUuid() != null ? spawned.get(member.vehicleUuid()) : null;
-            UUID ownerHint = PetIOUtil.ownerFromPetFile(member.file());
-            if (ownerHint == null) ownerHint = player.getUUID();
+            UUID ownerHint = PetIOUtil.ownerHintFor(member.file(), player);
             Vec3 preferredPos = parent != null ? parent.position() : null;
             Entity restored = TeleportPetToPlayerPacket.summonEntityFromDisk(
                     nbt, member.uuid(), player, level, ownerHint, preferredPos);
@@ -318,12 +301,7 @@ public final class BoundRecallGroup {
         if (spawned.isEmpty() && !deadCleaned) {
             for (var entry : backups.entrySet()) {
                 File f = ownerDir.resolve(entry.getKey() + ".nbt").toFile();
-                try {
-                    PetIOUtil.writePetState(f, entry.getValue(), level, entry.getKey());
-                } catch (IOException rollbackError) {
-                    trulybestfriends.LOGGER.error("Failed to roll back bound pet {}: {}",
-                            entry.getKey(), rollbackError.getMessage());
-                }
+                PetIOUtil.tryWritePetState(f, entry.getValue(), level, entry.getKey(), "roll back bound pet");
             }
             return false;
         }
@@ -332,12 +310,8 @@ public final class BoundRecallGroup {
             CompoundTag rollback = backups.get(missed.uuid());
             if (rollback == null) continue;
             clearTags(rollback);
-            try {
-                PetIOUtil.writePetState(missed.file(), rollback, level, missed.uuid());
+            if (PetIOUtil.tryWritePetState(missed.file(), rollback, level, missed.uuid(), "preserve failed bound member")) {
                 RequestPetDataPacket.syncStoredPetToPlayer(player, missed.uuid());
-            } catch (IOException rollbackError) {
-                trulybestfriends.LOGGER.error("Failed to preserve failed bound member {}: {}",
-                        missed.uuid(), rollbackError.getMessage());
             }
         }
 

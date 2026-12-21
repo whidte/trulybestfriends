@@ -21,24 +21,51 @@ import net.minecraft.world.level.storage.LevelResource;
  * 由 TrulyScreen 用于从世界存档目录加载和刷新宠物数据。
  * 实体的创建推迟到 TrulyScreen/PetEntry 按需进行。
  */
-final class PetDataLoader {
+public final class PetDataLoader {
 
-	private PetDataLoader() {}
+	private static final java.util.Map<String, Component> CUSTOM_NAME_CACHE = new java.util.LinkedHashMap<>(64, 0.75F,
+			true) {
+		@Override
+		protected boolean removeEldestEntry(java.util.Map.Entry<String, Component> eldest) {
+			return size() > 512;
+		}
+	};
+
+	private PetDataLoader() {
+	}
+
+	/** 断开连接时清空自定义名称 JSON 解析缓存。 */
+	public static void clearCache() {
+		CUSTOM_NAME_CACHE.clear();
+	}
 
 	static Component customName(Minecraft minecraft, CompoundTag nbt) {
 		if (nbt != null && nbt.contains("CustomName") && minecraft.level != null) {
+			String raw = nbt.getString("CustomName");
+			if (raw.isEmpty())
+				return null;
+			Component cached = CUSTOM_NAME_CACHE.get(raw);
+			if (cached != null)
+				return cached;
 			try {
-				Component parsed = Component.Serializer.fromJson(
-						nbt.getString("CustomName"), minecraft.level.registryAccess());
-				if (parsed != null && !parsed.getString().isEmpty()) return parsed;
-			} catch (Exception ignored) {}
+				Component parsed = Component.Serializer.fromJson(raw, minecraft.level.registryAccess());
+				if (parsed != null && !parsed.getString().isEmpty()) {
+					CUSTOM_NAME_CACHE.put(raw, parsed);
+					return parsed;
+				}
+			} catch (Exception ignored) {
+			}
 		}
 		return null;
 	}
 
+	static net.minecraft.world.entity.EntityType<?> entityType(String key) {
+		ResourceLocation id = key != null ? ResourceLocation.tryParse(key) : null;
+		return id != null ? BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null) : null;
+	}
+
 	static Component speciesName(CompoundTag nbt) {
-		ResourceLocation id = nbt != null ? ResourceLocation.tryParse(nbt.getString("EntityType")) : null;
-		var type = id != null ? BuiltInRegistries.ENTITY_TYPE.get(id) : null;
+		var type = nbt != null ? entityType(nbt.getString("EntityType")) : null;
 		return type != null ? type.getDescription() : Component.literal("???");
 	}
 
@@ -47,11 +74,14 @@ final class PetDataLoader {
 		return custom != null ? custom : speciesName(nbt);
 	}
 
-	/** 解析特定于主人的宠物存档目录。
-	 *  在多人游戏中返回 null（客户端无法访问服务端存档）；请使用
-	 *  RequestPetDataPacket / SyncPetDataPacket 进行多人游戏数据同步。 */
+	/**
+	 * 解析特定于主人的宠物存档目录。
+	 * 在多人游戏中返回 null（客户端无法访问服务端存档）；请使用
+	 * RequestPetDataPacket / SyncPetDataPacket 进行多人游戏数据同步。
+	 */
 	static Path getPetSaveDir(Minecraft mc) {
-		if (mc.player == null) return null;
+		if (mc.player == null)
+			return null;
 		if (mc.hasSingleplayerServer() && mc.getSingleplayerServer() != null) {
 			Path worldPath = mc.getSingleplayerServer().getWorldPath(LevelResource.ROOT);
 			return PetIOUtil.getOwnerDir(PetIOUtil.getModDir(worldPath), mc.player.getUUID());
@@ -67,7 +97,8 @@ final class PetDataLoader {
 		priorities.clear();
 
 		Path petDir = getPetSaveDir(mc);
-		if (petDir == null || !Files.exists(petDir)) return;
+		if (petDir == null || !Files.exists(petDir))
+			return;
 
 		try (var files = Files.list(petDir)) {
 			files.filter(PetIOUtil::isPetDataFile).forEach(file -> {

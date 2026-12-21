@@ -40,32 +40,29 @@ public final class TrulyClient {
         NeoForge.EVENT_BUS.addListener(TrulyClient::onMovementInputUpdate);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onRenderGui);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onMouseScroll);
-        NeoForge.EVENT_BUS.addListener(AreaRecallRangeRenderer::onRenderLevelStage);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onClientLoggingOut);
     }
 
     private static void registerL2TabsIntegration() {
-        if (!ModList.get().isLoaded("l2tabs")) return;
+        invokeL2Tabs("register", "L2Tabs is installed but its integration could not be registered");
+    }
+
+    private static boolean invokeL2Tabs(String method, String errorMsg) {
+        if (!ModList.get().isLoaded("l2tabs")) return false;
         try {
             Class.forName("com.whidte.trulybestfriends.tab.L2TabsIntegration")
-                    .getMethod("register")
+                    .getMethod(method)
                     .invoke(null);
+            return true;
         } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("L2Tabs is installed but its integration could not be registered", e);
+            throw new IllegalStateException(errorMsg, e);
         }
     }
 
     private static void onClientSetup(FMLClientSetupEvent event) {
         event.enqueueWork(() -> {
-            if (ModList.get().isLoaded("l2tabs")) {
-                try {
-                    Class.forName("com.whidte.trulybestfriends.tab.L2TabsIntegration")
-                            .getMethod("validateRegistration")
-                            .invoke(null);
-                    trulybestfriends.LOGGER.info("L2Tabs detected - inventory tab registered.");
-                } catch (ReflectiveOperationException e) {
-                    throw new IllegalStateException("L2Tabs token validation failed", e);
-                }
+            if (invokeL2Tabs("validateRegistration", "L2Tabs token validation failed")) {
+                trulybestfriends.LOGGER.info("L2Tabs detected - inventory tab registered.");
             } else {
                 trulybestfriends.LOGGER.info("L2Tabs not installed - use keybinding to open pet screen.");
             }
@@ -89,7 +86,7 @@ public final class TrulyClient {
      * 提供者里的 {@code SpriteSet} 一直是 null，进而崩在 `List.size()` 上。</p>
      */
     private static void onRegisterParticleProviders(RegisterParticleProvidersEvent event) {
-        event.registerSpriteSet(ModParticleTypes.shortPortal(), ShortPortalParticle.Provider::new);
+        event.registerSpriteSet(ModParticleTypes.SHORT_PORTAL.get(), ShortPortalParticle.Provider::new);
     }
 
     private static void onKeyInput(InputEvent.Key event) {
@@ -130,6 +127,7 @@ public final class TrulyClient {
     private static void onClientTick(ClientTickEvent.Post event) {
         SummonKeyHandler.tick();
         AreaRecallKeyHandler.tick();
+        AreaRecallRangeRenderer.tick();
         PetWaypointTracker.tick();
         // 跨维度跳转的收尾：地图切到目标维度后要按新比例再写一次相机。
         XaeroWorldMapCompat.tick();
@@ -142,6 +140,9 @@ public final class TrulyClient {
         TrulyScreen.clearPendingSyncState();
         PetWaypointTracker.clear();
         XaeroWorldMapCompat.clear();
+        SummonKeyHandler.clear();
+        AreaRecallKeyHandler.clear();
+        com.whidte.trulybestfriends.tab.PetDataLoader.clearCache();
     }
 
 

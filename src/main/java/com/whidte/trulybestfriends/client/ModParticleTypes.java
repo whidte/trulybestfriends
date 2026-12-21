@@ -33,9 +33,4 @@ public final class ModParticleTypes {
     public static void attach(IEventBus modEventBus) {
         PARTICLE_TYPES.register(modEventBus);
     }
-
-    /** 取出已注册的粒子类型实例，供提供者注册时使用。 */
-    public static SimpleParticleType shortPortal() {
-        return SHORT_PORTAL.get();
-    }
 }

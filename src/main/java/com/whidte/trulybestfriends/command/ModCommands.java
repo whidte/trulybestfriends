@@ -70,31 +70,18 @@ public class ModCommands {
     @SubscribeEvent
     public static void onRegisterCommands(RegisterCommandsEvent event) {
         CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
-        dispatcher.register(
-                Commands.literal("tbf")
-                        .then(Commands.literal("load")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> loadPointedPet(ctx.getSource()))
-                                .then(Commands.literal("master")
-                                        .requires(source -> source.hasPermission(2))
-                                        .executes(ctx -> forceLoadPointedPet(ctx.getSource())))
-                        )
-                        .then(Commands.literal("autoRegisterBlacklist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.AUTO_REGISTER_BLACKLIST)))
-                        .then(Commands.literal("noReviveWhitelist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.NO_REVIVE_WHITELIST)))
-                        .then(Commands.literal("clearOnDeathWhitelist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.CLEAR_ON_DEATH_WHITELIST)))
-                        .then(Commands.literal("claimablePetWhitelist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.CLAIMABLE_PET_WHITELIST)))
+        var root = Commands.literal("tbf")
+                .then(Commands.literal("load")
+                        .requires(source -> source.hasPermission(2))
+                        .executes(ctx -> loadPointedPet(ctx.getSource(), false))
+                        .then(Commands.literal("master")
+                                .executes(ctx -> loadPointedPet(ctx.getSource(), true))));
+        for (Config.EntityTypeList list : Config.EntityTypeList.values()) {
+            root.then(Commands.literal(list.commandLiteral())
+                    .requires(source -> source.hasPermission(2))
+                    .executes(ctx -> addPointedEntityType(ctx.getSource(), list)));
+        }
+        dispatcher.register(root
                         .then(Commands.literal("clear")
                                 .requires(source -> source.hasPermission(2))
                                 .executes(ctx -> requestClear(ctx.getSource()))
@@ -214,14 +201,17 @@ public class ModCommands {
         return id != null ? id.toString() : entity.getType().getDescription().getString();
     }
 
+    private static Entity requirePointedEntity(CommandSourceStack source, ServerPlayer player, String noEntityKey) {
+        Entity pointed = pickPointedEntity(player);
+        if (pointed == null) source.sendFailure(Component.translatable(noEntityKey));
+        return pointed;
+    }
+
     private static int addPointedEntityType(CommandSourceStack source, Config.EntityTypeList list)
             throws CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.command.no_entity"));
-            return 0;
-        }
+        Entity pointed = requirePointedEntity(source, player, "trulybestfriends.command.no_entity");
+        if (pointed == null) return 0;
 
         var entityTypeId = BuiltInRegistries.ENTITY_TYPE.getKey(pointed.getType());
         if (entityTypeId == null) {
@@ -230,12 +220,7 @@ public class ModCommands {
         }
 
         String id = entityTypeId.toString();
-        String listKey = switch (list) {
-            case AUTO_REGISTER_BLACKLIST -> "trulybestfriends.command.list.auto_register_blacklist";
-            case NO_REVIVE_WHITELIST -> "trulybestfriends.command.list.no_revive_whitelist";
-            case CLEAR_ON_DEATH_WHITELIST -> "trulybestfriends.command.list.clear_on_death_whitelist";
-            case CLAIMABLE_PET_WHITELIST -> "trulybestfriends.command.list.claimable_pet_whitelist";
-        };
+        String listKey = "trulybestfriends.command.list." + list.translationSuffix();
         try {
             if (!Config.addEntityType(list, id)) {
                 source.sendFailure(Component.translatable(
@@ -293,6 +278,7 @@ public class ModCommands {
     @SubscribeEvent
     public static void onEntityInteract(PlayerInteractEvent.EntityInteract event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        trulybestfriends.invalidateOwnerlessCache(event.getTarget().getUUID());
         var heldItemId = BuiltInRegistries.ITEM.getKey(event.getItemStack().getItem());
         if (heldItemId == null || !heldItemId.toString().equals(Config.manualRegisterItem)) return;
 
@@ -311,30 +297,11 @@ public class ModCommands {
         event.setCanceled(true);
     }
 
-    private static int loadPointedPet(CommandSourceStack source) throws CommandSyntaxException {
+    private static int loadPointedPet(CommandSourceStack source, boolean force) throws CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.no_entity"));
-            return 0;
-        }
-
-        return loadPet(source, player, pointed, true);
-    }
-
-    private static int forceLoadPointedPet(CommandSourceStack source) throws CommandSyntaxException {
-        ServerPlayer player = source.getPlayerOrException();
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.no_entity"));
-            return 0;
-        }
-        if (pointed instanceof Player) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.master.not_living"));
-            return 0;
-        }
-
+        Entity pointed = requirePointedEntity(source, player, "trulybestfriends.load.no_entity");
+        if (pointed == null) return 0;
+        if (!force) return loadPet(source, player, pointed, true);
         trulybestfriends.LoadResult result = trulybestfriends.tryForceLoadPet(pointed, player, player.serverLevel());
         return reportLoadResult(source, pointed, result,
                 "trulybestfriends.load.master.success",

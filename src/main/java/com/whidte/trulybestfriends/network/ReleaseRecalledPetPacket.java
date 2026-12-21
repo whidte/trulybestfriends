@@ -1,26 +1,17 @@
 package com.whidte.trulybestfriends.network;
 
-import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 import java.util.UUID;
 
 /** 释放一只已收回的宠物，不尝试骑乘交换。 */
-public class ReleaseRecalledPetPacket implements CustomPacketPayload {
-    public static final Type<ReleaseRecalledPetPacket> TYPE = new Type<>(
-            ResourceLocation.fromNamespaceAndPath(trulybestfriends.MODID, "release_recalled_pet"));
+public record ReleaseRecalledPetPacket(UUID petUuid) implements CustomPacketPayload {
+    public static final Type<ReleaseRecalledPetPacket> TYPE = PacketSupport.type("release_recalled_pet");
     public static final StreamCodec<FriendlyByteBuf, ReleaseRecalledPetPacket> STREAM_CODEC =
-            StreamCodec.of((buf, packet) -> encode(packet, buf), ReleaseRecalledPetPacket::decode);
-
-    private final UUID petUuid;
-
-    public ReleaseRecalledPetPacket(UUID petUuid) {
-        this.petUuid = petUuid;
-    }
+            PacketSupport.uuidCodec(ReleaseRecalledPetPacket::petUuid, ReleaseRecalledPetPacket::new);
 
     @Override
     public Type<? extends CustomPacketPayload> type() {
@@ -33,10 +24,6 @@ public class ReleaseRecalledPetPacket implements CustomPacketPayload {
 
     public static ReleaseRecalledPetPacket decode(FriendlyByteBuf buf) {
         return new ReleaseRecalledPetPacket(buf.readUUID());
-    }
-
-    UUID petUuid() {
-        return petUuid;
     }
 
     public static void handle(ReleaseRecalledPetPacket packet, IPayloadContext context) {

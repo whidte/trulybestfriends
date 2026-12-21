@@ -20,22 +20,15 @@ public class ShortPortalParticle extends TextureSheetParticle {
     /** 粒子存活 tick 数。 */
     public static final int LIFETIME_TICKS = 8;
 
-    private final double startX;
     private final double startY;
-    private final double startZ;
 
     protected ShortPortalParticle(ClientLevel level, double x, double y, double z,
                                   double dx, double dy, double dz) {
         super(level, x, y, z);
-        this.xd = dx;
-        this.yd = dy;
-        this.zd = dz;
         this.xo = x;
         this.yo = y;
         this.zo = z;
-        this.startX = x;
         this.startY = y;
-        this.startZ = z;
         // 与 PortalParticle 相同的尺寸与紫红色调。
         this.quadSize = 0.1F * (this.random.nextFloat() * 0.2F + 0.5F);
         float shade = this.random.nextFloat() * 0.6F + 0.4F;
@@ -48,13 +41,6 @@ public class ShortPortalParticle extends TextureSheetParticle {
     @Override
     public ParticleRenderType getRenderType() {
         return ParticleRenderType.PARTICLE_SHEET_OPAQUE;
-    }
-
-    /** 用与 PortalParticle 相同的缓动让粒子向内收敛，但漂移幅度由 DRIFT_SPEED 控制。 */
-    @Override
-    public void move(double dx, double dy, double dz) {
-        this.setBoundingBox(this.getBoundingBox().move(dx, dy, dz));
-        this.setLocationFromBoundingbox();
     }
 
     @Override
@@ -93,9 +79,7 @@ public class ShortPortalParticle extends TextureSheetParticle {
         // 原地不动，只做极轻微的上升：短命期内的位移肉眼几乎不可见，
         // 因此粒子始终钉在圆周上，范围轮廓不会随粒子漂移而模糊。
         float progress = (float) this.age / (float) this.lifetime;
-        this.x = this.startX;
         this.y = this.startY + 0.12D * (double) progress;
-        this.z = this.startZ;
     }
 
     /** 由 {@code RegisterParticleProvidersEvent} 注册的提供者。 */

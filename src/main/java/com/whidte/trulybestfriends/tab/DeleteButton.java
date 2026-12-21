@@ -2,8 +2,6 @@ package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.network.DeletePetDataPacket;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -16,12 +14,9 @@ import static com.whidte.trulybestfriends.tab.TrulyConstants.DELETE_ICON;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.DELETE_ICON_HIGHLIGHTED;
 
 /** 无边框的删除控件，供存活、已收回、丢失和已死亡的宠物共用。 */
-final class DeleteButton extends AbstractWidget {
-    private final TrulyScreen screen;
-
+final class DeleteButton extends TabWidget {
     DeleteButton(int x, int y, TrulyScreen screen) {
-        super(x, y, DELETE_BUTTON_SIZE, DELETE_BUTTON_SIZE, Component.empty());
-        this.screen = screen;
+        super(x, y, DELETE_BUTTON_SIZE, DELETE_BUTTON_SIZE, screen, Component.empty());
     }
 
     @Override
@@ -54,10 +49,5 @@ final class DeleteButton extends AbstractWidget {
             return;
         }
         if (!armed && !Screen.hasShiftDown()) screen.deletePromptUuid = uuid;
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        this.defaultButtonNarrationText(narration);
     }
 }

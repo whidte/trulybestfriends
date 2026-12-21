@@ -22,6 +22,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,28 +31,18 @@ import java.util.Set;
 import java.util.UUID;
 
 /** 客户端 -> 服务端：收回玩家给定半径内的所有已追踪宠物。 */
-public class AreaRecallPacket implements CustomPacketPayload {
-    public static final Type<AreaRecallPacket> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(trulybestfriends.MODID, "area_recall"));
-    public static final StreamCodec<FriendlyByteBuf, AreaRecallPacket> STREAM_CODEC = StreamCodec.of((buf, packet) -> encode(packet, buf), AreaRecallPacket::decode);
-    @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
-    private final int range;
+public record AreaRecallPacket(int range) implements CustomPacketPayload {
+    public static final Type<AreaRecallPacket> TYPE = PacketSupport.type("area_recall");
+    public static final StreamCodec<FriendlyByteBuf, AreaRecallPacket> STREAM_CODEC =
+            PacketSupport.varIntCodec(AreaRecallPacket::range, AreaRecallPacket::new);
 
-    public AreaRecallPacket(int range) {
-        this.range = range;
-    }
-
-    public static void encode(AreaRecallPacket packet, FriendlyByteBuf buf) {
-        buf.writeVarInt(packet.range);
-    }
-
-    public static AreaRecallPacket decode(FriendlyByteBuf buf) {
-        return new AreaRecallPacket(buf.readVarInt());
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
     public static void handle(AreaRecallPacket packet, IPayloadContext context) {
-        context.enqueueWork(() -> {
-            ServerPlayer player = (ServerPlayer) context.player();
-            if (player == null) return;
+        PacketSupport.onServer(context, player -> {
             ServerLevel level = player.serverLevel();
             int range = net.minecraft.util.Mth.clamp(packet.range, 1, 16);
             // 收集本次实际收回的宠物（名字 + UUID），结束后合并成一条消息发给主人。
@@ -66,17 +57,14 @@ public class AreaRecallPacket implements CustomPacketPayload {
             }
 
             trulybestfriends.flushPendingPetSaves(ownerUuid);
-            File[] files = ownerDir.toFile().listFiles((f, n) -> PetIOUtil.isPetDataFileName(n));
-            if (files == null) {
-
-                return;
-            }
+            File[] files = PetIOUtil.listPetFiles(ownerDir);
+            if (files.length == 0) return;
 
             Map<UUID, LivingEntity> eligibleOnline = new LinkedHashMap<>();
 
             for (File nbtFile : files) {
                 try {
-                    UUID petUuid = UUID.fromString(nbtFile.getName().replace(".nbt", ""));
+                    UUID petUuid = PetIOUtil.uuidFromPetFile(nbtFile);
 
                     // 优化：先检查实体是否已加载到世界中，
                     // 再读取 NBT 文件。已加载的实体可以依据其
@@ -86,13 +74,16 @@ public class AreaRecallPacket implements CustomPacketPayload {
                     // 多部件子部件（例如末影龙的尾巴）从不被直接追踪
                     // ——跳过它们，以免在没有父部件的情况下丢弃某个部件，
                     // 从而破坏多部件实体。
-                    if (entity instanceof PartEntity<?>) continue;
+                    if (entity instanceof PartEntity<?>)
+                        continue;
                     if (entity instanceof LivingEntity living) {
                         // 跳过未追踪的实体（数据已被清除，例如 clearOnDeath）
                         if (!trulybestfriends.isTrackedPet(petUuid)
-                                || !trulybestfriends.isOwnedBy(living, player.getUUID())) continue;
+                                || !trulybestfriends.isOwnedBy(living, player.getUUID()))
+                            continue;
                         // 已在世界中：使用实时状态，跳过已死亡的宠物
-                        if (living.getHealth() <= 0) continue;
+                        if (living.getHealth() <= 0)
+                            continue;
                         // 已在世界中：检查范围。
                         // 这里可以直接用 Entity#distanceTo(Entity)：Sable 用 @Overwrite 把它
                         // 换成了 SubLevel 感知的版本（两侧坐标都投影到全局空间），
@@ -108,21 +99,22 @@ public class AreaRecallPacket implements CustomPacketPayload {
                     CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
 
                     // 只收回自己的宠物：若快照里记有主人且不是本人，跳过。
-                    if (!ownedByPlayer(nbt, player.getUUID())) continue;
+                    if (!ownedByPlayer(nbt, player.getUUID()))
+                        continue;
 
                     // 跳过已死亡的宠物
-                    if (PetDeathState.isDeadSnapshot(nbt)) continue;
+                    if (PetDeathState.isDeadSnapshot(nbt))
+                        continue;
                     // 跳过已收回的宠物或已收回为物品的傀儡
-                    if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt)) continue;
+                    if (nbt.getBoolean("Recalled") || ModularGolemsCompat.isItemForm(nbt))
+                        continue;
 
                     // 实体不在世界中：检查肩上
                     CompoundTag shoulderNbt = PetIOUtil.getShoulderEntity(player, petUuid);
                     if (shoulderNbt != null) {
                         if (!ownedByPlayer(shoulderNbt, player.getUUID())) continue;
-                        trulybestfriends.flushPendingPetSaves(player.getUUID());
                         Component shoulderName = petNameFromNbt(level.registryAccess(), shoulderNbt);
-                        if (PetIOUtil.saveShoulderToDisk(player.getUUID(), shoulderNbt, level)) {
-                            PetIOUtil.clearShoulderSlot(player, petUuid);
+                        if (PetIOUtil.recallShoulderPet(player, petUuid, shoulderNbt, level)) {
                             recalled.add(new RecalledPet(petUuid, shoulderName));
                         }
                         continue;
@@ -131,7 +123,8 @@ public class AreaRecallPacket implements CustomPacketPayload {
                     // 检查 NBT 中记录的最后已知位置
                     if (nbt.contains("Dimension") && nbt.contains("Pos")) {
                         String dim = nbt.getString("Dimension");
-                        if (!dim.equals(level.dimension().location().toString())) continue;
+                        if (!dim.equals(level.dimension().location().toString()))
+                            continue;
 
                         var posList = nbt.getList("Pos", 6);
                         if (posList.size() >= 3) {
@@ -142,8 +135,8 @@ public class AreaRecallPacket implements CustomPacketPayload {
                             // 写法（坐标落在子级 plot 网格内时会得到极端值），
                             // 会让「宠物在 Sable 子级里」时永远算不中、收不回来。
                             // 未安装 Sable 时这就是普通距离，行为不变。
-                            if (player.distanceToSqr(posList.getDouble(0), posList.getDouble(1), posList.getDouble(2))
-                                    <= (double) range * range) {
+                            if (player.distanceToSqr(posList.getDouble(0), posList.getDouble(1),
+                                    posList.getDouble(2)) <= (double) range * range) {
                                 // 区块仍按**未投影**的原始 Pos 计算：子级里的实体在父维度中就是
                                 // 登记在 plot 网格的那一格上——Sable 自己判定「实体是否在子级内」
                                 // 用的也是 entity.chunkPosition()。强制加载这一格才能让
@@ -152,26 +145,27 @@ public class AreaRecallPacket implements CustomPacketPayload {
                                 int chunkX = net.minecraft.util.Mth.floor(posList.getDouble(0)) >> 4;
                                 int chunkZ = net.minecraft.util.Mth.floor(posList.getDouble(2)) >> 4;
                                 Component petName = petNameFromNbt(level.registryAccess(), nbt);
-                                nbt.putBoolean("Recalled", true);
-                                PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-                                if (trulybestfriends.queuePendingRemoval(
-                                        player.getUUID(), petUuid, level, chunkX, chunkZ)) {
+                                if (RecallPetPacket.queueOfflineRecall(
+                                        player, petUuid, nbtFile, nbt, level, chunkX, chunkZ, false) == 0) {
                                     recalled.add(new RecalledPet(petUuid, petName));
-                                } else {
-                                    nbt.remove("Recalled");
-                                    PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
                                 }
                             }
                         }
                     }
                 } catch (Exception e) {
-                    trulybestfriends.LOGGER.error("AreaRecall: failed to process {}: {}", nbtFile.getName(), e.getMessage());
+                    trulybestfriends.LOGGER.error("AreaRecall: failed to process {}: {}", nbtFile.getName(),
+                            e.getMessage());
                 }
             }
 
             processOnlineAreaRecalls(player, level, ownerUuid, eligibleOnline, recalled);
 
             if (!recalled.isEmpty()) {
+                Map<UUID, Boolean> indexUpdates = new HashMap<>();
+                for (RecalledPet pet : recalled) {
+                    indexUpdates.put(pet.uuid(), Boolean.TRUE);
+                }
+                trulybestfriends.updatePetRecalledStates(level, indexUpdates);
                 // 只发给宠物主人（按归属 UUID 找在线玩家）；收回者通常就是主人。
                 ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerUuid);
                 if (owner != null) {
@@ -188,11 +182,12 @@ public class AreaRecallPacket implements CustomPacketPayload {
     }
 
     private static void processOnlineAreaRecalls(ServerPlayer player, ServerLevel level, UUID ownerUuid,
-                                                 Map<UUID, LivingEntity> eligibleOnline, List<RecalledPet> recalled) {
+            Map<UUID, LivingEntity> eligibleOnline, List<RecalledPet> recalled) {
         Set<UUID> handled = new HashSet<>();
         for (LivingEntity candidate : eligibleOnline.values()) {
             UUID candidateUuid = candidate.getUUID();
-            if (handled.contains(candidateUuid)) continue;
+            if (handled.contains(candidateUuid))
+                continue;
 
             Entity root = candidate.getRootVehicle();
             List<BoundRecallGroup.TreeNode> tree = root.isVehicle()
@@ -241,7 +236,7 @@ public class AreaRecallPacket implements CustomPacketPayload {
             candidate.stopRiding();
             ModularGolemsCompat.prepareForDiscard(candidate, player);
             Component petName = candidate.getDisplayName();
-            if (RecallPetPacket.savePetToDisk(ownerUuid, candidate, level)) {
+            if (RecallPetPacket.savePetToDisk(ownerUuid, candidate, level, true, false)) {
                 candidate.discard();
                 recalled.add(new RecalledPet(candidateUuid, petName));
             }
@@ -249,13 +244,15 @@ public class AreaRecallPacket implements CustomPacketPayload {
     }
 
     /** 本次被收回的一只宠物：显示名 + UUID（UUID 用于生成点击命令）。 */
-    public record RecalledPet(UUID uuid, Component name) {}
+    public record RecalledPet(UUID uuid, Component name) {
+    }
 
     /** 合并成「<名>、<名>… 已被收回」的单条系统消息；每个名字都可左键点击。 */
     public static Component recallMessage(List<RecalledPet> recalled) {
         var merged = Component.empty();
         for (int i = 0; i < recalled.size(); i++) {
-            if (i > 0) merged.append(Component.literal("、"));
+            if (i > 0)
+                merged.append(Component.literal("、"));
             merged.append(clickableName(recalled.get(i)));
         }
         merged.append(Component.literal(" 已被收回"));
@@ -265,18 +262,24 @@ public class AreaRecallPacket implements CustomPacketPayload {
     /**
      * 给宠物名挂上「点击打开标签页并选中它」的行为。
      *
-     * <p>用 {@code RUN_COMMAND} 而不是别的点击动作，是因为点击事件只能执行命令，
+     * <p>
+     * 用 {@code RUN_COMMAND} 而不是别的点击动作，是因为点击事件只能执行命令，
      * 而打开界面只能由客户端完成——所以命令在服务端校验归属后，再回发
-     * {@link OpenPetScreenPacket} 让客户端开界面。</p>
+     * {@link OpenPetScreenPacket} 让客户端开界面。
+     * </p>
      *
-     * <p>外面包一层 {@code Component.empty().append(...)} 是为了拿到可变的组件，
-     * 同时也避免改动实体显示名本身的样式（自定义名可能自带颜色）。</p>
+     * <p>
+     * 外面包一层 {@code Component.empty().append(...)} 是为了拿到可变的组件，
+     * 同时也避免改动实体显示名本身的样式（自定义名可能自带颜色）。
+     * </p>
      *
-     * <p><b>这里刻意不加 {@code HoverEvent} 悬浮提示</b>：{@code HoverEvent} 的静态初始化
+     * <p>
+     * <b>这里刻意不加 {@code HoverEvent} 悬浮提示</b>：{@code HoverEvent} 的静态初始化
      * 会触碰 {@code BuiltInRegistries}，导致本类无法再被裸 JVM 的冒烟测试覆盖
      * （见 {@code AreaRecallMessageSmokeTest}）。所以改用绿色 + 下划线这种
      * Minecraft 里约定俗成的「可点击」外观来表达可点性——与
-     * {@code /tbf clear confirm} 的呈现方式一致。</p>
+     * {@code /tbf clear confirm} 的呈现方式一致。
+     * </p>
      */
     private static Component clickableName(RecalledPet pet) {
         return Component.empty().append(pet.name()).withStyle(style -> style
@@ -305,11 +308,13 @@ public class AreaRecallPacket implements CustomPacketPayload {
         if (nbt.contains("CustomName")) {
             try {
                 Component custom = Component.Serializer.fromJson(nbt.getString("CustomName"), registries);
-                if (custom != null) return custom;
-            } catch (Exception ignored) {}
+                if (custom != null)
+                    return custom;
+            } catch (Exception ignored) {
+            }
         }
         ResourceLocation id = ResourceLocation.tryParse(nbt.getString("EntityType"));
-        var type = id != null ? BuiltInRegistries.ENTITY_TYPE.get(id) : null;
+        var type = id != null ? BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null) : null;
         return type != null ? type.getDescription() : Component.literal("???");
     }
 }

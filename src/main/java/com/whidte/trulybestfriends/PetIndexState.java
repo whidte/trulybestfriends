@@ -41,10 +41,8 @@ public final class PetIndexState {
                 CompoundTag type = player.getCompound(typeKey);
                 for (String uuidText : type.getAllKeys()) {
                     if (!type.contains(uuidText, Tag.TAG_COMPOUND)) continue;
-                    try {
-                        if (visitor.test(UUID.fromString(uuidText), type.getCompound(uuidText))) return true;
-                    } catch (IllegalArgumentException ignored) {
-                    }
+                    UUID uuid = TbfOwnerTag.parse(uuidText);
+                    if (uuid != null && visitor.test(uuid, type.getCompound(uuidText))) return true;
                 }
             }
         }

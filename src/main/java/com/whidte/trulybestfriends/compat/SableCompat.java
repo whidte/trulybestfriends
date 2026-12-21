@@ -98,13 +98,9 @@ public final class SableCompat {
 	/** EntitySubLevelUtil.setOldPosNoMovement(Entity)（静态） */
 	private static Method setOldPosNoMovementMethod;
 
-	/** EntityMovementExtension mixinterface（Sable 通过 mixin 注入到 Entity）。 */
-	private static Class<?> entityMovementExtensionClass;
 	/** EntityMovementExtension.sable$setTrackingSubLevel(SubLevel) */
 	private static Method setTrackingSubLevelMethod;
 
-	/** EntityStickExtension mixinterface。 */
-	private static Class<?> entityStickExtensionClass;
 	/** EntityStickExtension.sable$setPlotPosition(Object) */
 	private static Method setPlotPositionMethod;
 
@@ -115,7 +111,7 @@ public final class SableCompat {
 		synchronized (SableCompat.class) {
 			if (initialized) return;
 			initialized = true;
-			if (!ModList.get().isLoaded(MOD_ID)) {
+			if (!CompatReflect.isModLoaded(MOD_ID)) {
 				loaded = false;
 				return;
 			}
@@ -126,9 +122,9 @@ public final class SableCompat {
 				Field instanceField = sableCompanionClass.getField("INSTANCE");
 				sableCompanionInstance = instanceField.get(null);
 
-				getContainingMethod = findMethod(
+				getContainingMethod = CompatReflect.findMethod(
 						sableCompanionClass, "getContaining", Level.class, Vec3.class);
-				projectOutOfSubLevelMethod = findMethod(
+				projectOutOfSubLevelMethod = CompatReflect.findMethod(
 						sableCompanionClass, "projectOutOfSubLevel", Level.class, Vec3.class);
 
 				// SubLevelAccess.getUniqueId()
@@ -139,7 +135,7 @@ public final class SableCompat {
 				// SubLevelContainer.getContainer(Level) + getSubLevel(UUID)
 				Class<?> subLevelContainerClass = Class.forName(
 						"dev.ryanhcode.sable.api.sublevel.SubLevelContainer");
-				containerGetContainerMethod = findMethod(
+				containerGetContainerMethod = CompatReflect.findMethod(
 						subLevelContainerClass, "getContainer", Level.class);
 				containerGetSubLevelMethod = resolveGetSubLevel(subLevelContainerClass);
 
@@ -150,15 +146,15 @@ public final class SableCompat {
 						"setOldPosNoMovement", Entity.class);
 
 				// EntityMovementExtension（mixinterface，方法名含 $）
-				entityMovementExtensionClass = Class.forName(
+				Class<?> entityMovementExtensionClass = Class.forName(
 						"dev.ryanhcode.sable.mixinterface.entity.entity_sublevel_collision.EntityMovementExtension");
-				setTrackingSubLevelMethod = findMethodByName(
+				setTrackingSubLevelMethod = CompatReflect.findMethodByArity(
 						entityMovementExtensionClass, "sable$setTrackingSubLevel", 1);
 
 				// EntityStickExtension（mixinterface）
-				entityStickExtensionClass = Class.forName(
+				Class<?> entityStickExtensionClass = Class.forName(
 						"dev.ryanhcode.sable.mixinterface.entity.entities_stick_sublevels.EntityStickExtension");
-				setPlotPositionMethod = findMethodByName(
+				setPlotPositionMethod = CompatReflect.findMethodByArity(
 						entityStickExtensionClass, "sable$setPlotPosition", 1);
 
 				loaded = true;
@@ -254,6 +250,7 @@ public final class SableCompat {
 		try {
 			Object container = containerGetContainerMethod.invoke(null, level);
 			if (container == null) return null;
+			if (!containerGetSubLevelMethod.getDeclaringClass().isInstance(container)) return null;
 			return containerGetSubLevelMethod.invoke(container, subLevelId);
 		} catch (Exception e) {
 			trulybestfriends.LOGGER.debug("SableCompat.resolveSubLevel failed: {}", e.toString());
@@ -287,85 +284,40 @@ public final class SableCompat {
 		if (!isLoaded() || entity == null) return false;
 		try {
 			entity.moveTo(worldX, worldY, worldZ);
-			if (subLevelId != null) {
-				Object subLevel = resolveSubLevel(entity.level(), subLevelId);
-				if (subLevel != null) {
-					setTrackingSubLevel(entity, subLevel);
-					setOldPosNoMovement(entity);
-					return true;
-				}
-			} else {
-				setTrackingSubLevel(entity, null);
-			}
-			clearPlotPosition(entity);
+			Object subLevel = subLevelId != null ? resolveSubLevel(entity.level(), subLevelId) : null;
+			setTrackingSubLevel(entity, subLevel);
+			if (subLevel == null) clearPlotPosition(entity);
 			setOldPosNoMovement(entity);
-			return true;
+			return subLevelId == null || subLevel != null;
 		} catch (Exception e) {
 			trulybestfriends.LOGGER.warn("SableCompat.applyClientTracking failed: {}", e.toString());
 			return false;
 		}
 	}
 
-	/**
-	 * 设置或清除实体的 SubLevel 追踪状态。
-	 *
-	 * <p>对应 Sable mixinterface 方法
-	 * {@code EntityMovementExtension.sable$setTrackingSubLevel(SubLevel)}。
-	 * 传 null 清除追踪（玩家离开 SubLevel）。</p>
-	 *
-	 * @param entity  目标实体（通常是玩家）
-	 * @param subLevel SubLevel 对象（来自 {@link #resolveSubLevel}），或 null
-	 * @return 成功返回 true
-	 */
+	private static boolean invokeVoid(Method method, Object target, String op, Object... args) {
+		try {
+			method.invoke(target, args);
+			return true;
+		} catch (Exception e) {
+			trulybestfriends.LOGGER.debug("SableCompat.{} failed: {}", op, e.toString());
+			return false;
+		}
+	}
+
 	public static boolean setTrackingSubLevel(Entity entity, Object subLevel) {
-		if (!isLoaded() || entity == null) return false;
-		try {
-			setTrackingSubLevelMethod.invoke(entity, subLevel);
-			return true;
-		} catch (Exception e) {
-			trulybestfriends.LOGGER.debug("SableCompat.setTrackingSubLevel failed: {}", e.toString());
-			return false;
-		}
+		return isLoaded() && entity != null
+				&& invokeVoid(setTrackingSubLevelMethod, entity, "setTrackingSubLevel", subLevel);
 	}
 
-	/**
-	 * 清除实体的 plot 位置（玩家离开 SubLevel 时调用）。
-	 *
-	 * <p>对应 Sable mixinterface 方法
-	 * {@code EntityStickExtension.sable$setPlotPosition(null)}。</p>
-	 *
-	 * @param entity 目标实体
-	 * @return 成功返回 true
-	 */
 	public static boolean clearPlotPosition(Entity entity) {
-		if (!isLoaded() || entity == null) return false;
-		try {
-			setPlotPositionMethod.invoke(entity, (Object) null);
-			return true;
-		} catch (Exception e) {
-			trulybestfriends.LOGGER.debug("SableCompat.clearPlotPosition failed: {}", e.toString());
-			return false;
-		}
+		return isLoaded() && entity != null
+				&& invokeVoid(setPlotPositionMethod, entity, "clearPlotPosition", (Object) null);
 	}
 
-	/**
-	 * 防止传送后的 rubber-banding。
-	 *
-	 * <p>对应 Sable 的 {@code EntitySubLevelUtil.setOldPosNoMovement(entity)}，
-	 * 将实体的 oldPosition 同步到当前位置，避免客户端插值产生回弹。</p>
-	 *
-	 * @param entity 目标实体
-	 * @return 成功返回 true
-	 */
 	public static boolean setOldPosNoMovement(Entity entity) {
-		if (!isLoaded() || entity == null) return false;
-		try {
-			setOldPosNoMovementMethod.invoke(null, entity);
-			return true;
-		} catch (Exception e) {
-			trulybestfriends.LOGGER.debug("SableCompat.setOldPosNoMovement failed: {}", e.toString());
-			return false;
-		}
+		return isLoaded() && entity != null
+				&& invokeVoid(setOldPosNoMovementMethod, null, "setOldPosNoMovement", entity);
 	}
 
 	// === NBT 辅助 ===
@@ -421,30 +373,4 @@ public final class SableCompat {
 	 * 例如方法声明 {@code (Level, Position)}，搜索 {@code (Level, Vec3)} 可匹配，
 	 * 因为 {@code Position.isAssignableFrom(Vec3) == true}。
 	 */
-	private static Method findMethod(Class<?> clazz, String name, Class<?>... argTypes) {
-		for (Method m : clazz.getMethods()) {
-			if (!m.getName().equals(name)) continue;
-			Class<?>[] paramTypes = m.getParameterTypes();
-			if (paramTypes.length != argTypes.length) continue;
-			boolean match = true;
-			for (int i = 0; i < argTypes.length; i++) {
-				if (!paramTypes[i].isAssignableFrom(argTypes[i])) {
-					match = false;
-					break;
-				}
-			}
-			if (match) return m;
-		}
-		return null;
-	}
-
-	/** 按名称和参数数量查找方法（用于参数类型未知的 mixinterface 方法）。 */
-	private static Method findMethodByName(Class<?> clazz, String name, int paramCount) {
-		for (Method m : clazz.getMethods()) {
-			if (m.getName().equals(name) && m.getParameterCount() == paramCount) {
-				return m;
-			}
-		}
-		return null;
-	}
 }

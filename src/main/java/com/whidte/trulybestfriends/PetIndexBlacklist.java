@@ -14,12 +14,9 @@ final class PetIndexBlacklist {
     private PetIndexBlacklist() {}
 
     static boolean add(CompoundTag indexTag, UUID petUUID) {
+        if (contains(indexTag, petUUID)) return false;
         ListTag blacklist = indexTag.getList(KEY, Tag.TAG_STRING);
-        String uuid = petUUID.toString();
-        for (int i = 0; i < blacklist.size(); i++) {
-            if (uuid.equals(blacklist.getString(i))) return false;
-        }
-        blacklist.add(StringTag.valueOf(uuid));
+        blacklist.add(StringTag.valueOf(petUUID.toString()));
         indexTag.put(KEY, blacklist);
         return true;
     }

@@ -43,16 +43,29 @@ public final class SummonKeyHandler {
     private static long pressStartMillis;
     private static UUID lastSummonedPet;
     private static UUID activePlayer;
+    private static SummonWheelScreen activeWheel;
     private static boolean keyHeld;
+    private static boolean snapshotsRequested;
 
     private SummonKeyHandler() {}
+
+    /** 断开连接时清空仅客户端持有的按键与上次召唤缓存，避免跨服务器泄露状态。 */
+    public static void clear() {
+        state = State.IDLE;
+        pressStartMillis = 0L;
+        lastSummonedPet = null;
+        activePlayer = null;
+        activeWheel = null;
+        keyHeld = false;
+        snapshotsRequested = false;
+    }
 
     /** 当本处理器接管了该事件时返回 true（调用方应取消该事件）。 */
     public static boolean onKeyInput(int keyCode, int scanCode, int action) {
         if (!matchesKey(keyCode, scanCode)) return false;
         if (action == GLFW.GLFW_PRESS) {
             keyHeld = true;
-            if (canBeginPress()) {
+            if (state == State.IDLE && canStartHold(Minecraft.getInstance())) {
                 beginPress();
                 return true;
             }
@@ -68,27 +81,20 @@ public final class SummonKeyHandler {
         return false;
     }
 
-    private static boolean canBeginPress() {
-        Minecraft minecraft = Minecraft.getInstance();
-        return state == State.IDLE
-                && minecraft.player != null
+    static boolean canStartHold(Minecraft minecraft) {
+        return minecraft.player != null
                 && minecraft.getConnection() != null
                 && minecraft.screen == null;
     }
 
     private static void beginPress() {
         Minecraft minecraft = Minecraft.getInstance();
-        if (state != State.IDLE || minecraft.player == null || minecraft.getConnection() == null
-                || minecraft.screen != null) return;
         refreshPlayer(minecraft.player.getUUID());
-        requestSnapshots();
+        snapshotsRequested = false;
         if (lastSummonedPet == null) {
             lastSummonedPet = SummonWheelData.resolveLastSummon();
         }
-        if (TrulyClient.isTabKeySharedWithSummon()) {
-            pressStartMillis = Util.getMillis();
-            state = State.HOLDING;
-        } else if (lastSummonedPet == null) {
+        if (!TrulyClient.isTabKeySharedWithSummon() && lastSummonedPet == null) {
             openWheel();
         } else {
             pressStartMillis = Util.getMillis();
@@ -100,6 +106,7 @@ public final class SummonKeyHandler {
         if (state == State.HOLDING) {
             long heldMillis = Util.getMillis() - pressStartMillis;
             state = State.IDLE;
+            snapshotsRequested = false;
             if (heldMillis < ROTATION_START_MILLIS) {
                 if (TrulyClient.isTabKeySharedWithSummon()) {
                     TrulyClient.openPetTab();
@@ -117,15 +124,23 @@ public final class SummonKeyHandler {
     public static void tick() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.player == null) {
-            state = State.IDLE;
-            activePlayer = null;
-            lastSummonedPet = null;
-            keyHeld = false;
+            clear();
             return;
         }
         refreshPlayer(minecraft.player.getUUID());
         if (state == State.HOLDING && minecraft.screen != null) {
             state = State.IDLE;
+        }
+        if (state == State.WHEEL && !(minecraft.screen instanceof SummonWheelScreen)) {
+            activeWheel = null;
+            state = State.IDLE;
+        }
+        if (state == State.HOLDING
+                && keyHeld
+                && !snapshotsRequested
+                && Util.getMillis() - pressStartMillis >= ROTATION_START_MILLIS) {
+            snapshotsRequested = true;
+            requestSnapshots();
         }
         if (state == State.HOLDING
                 && keyHeld
@@ -138,7 +153,10 @@ public final class SummonKeyHandler {
     }
 
     public static void applyMovementInput(Input input) {
-        if (state != State.HOLDING && state != State.WHEEL) return;
+        if (state == State.HOLDING || state == State.WHEEL) applyHeldMovementInput(input);
+    }
+
+    static void applyHeldMovementInput(Input input) {
         Minecraft minecraft = Minecraft.getInstance();
         boolean up = isMovementKeyDown(minecraft.options.keyUp);
         boolean down = isMovementKeyDown(minecraft.options.keyDown);
@@ -151,6 +169,15 @@ public final class SummonKeyHandler {
         input.forwardImpulse = movementImpulse(up, down);
         input.leftImpulse = movementImpulse(left, right);
         input.jumping = isMovementKeyDown(minecraft.options.keyJump);
+    }
+
+    static int bottleX(GuiGraphics graphics, int size) {
+        return Math.max(0, graphics.guiWidth() - Config.summonBottleRightOffset - size);
+    }
+
+    static int bottleY(GuiGraphics graphics, int size) {
+        return Math.max(0, Math.min(graphics.guiHeight() - size,
+                (graphics.guiHeight() - size) / 2 + Config.summonBottleVerticalOffset));
     }
 
     private static float movementImpulse(boolean positive, boolean negative) {
@@ -173,18 +200,11 @@ public final class SummonKeyHandler {
         if (state != State.HOLDING && state != State.WHEEL) return;
         long heldMillis = Util.getMillis() - pressStartMillis;
         boolean wheel = state == State.WHEEL;
-        if (state == State.HOLDING) {
-            if (keyHeld && heldMillis >= WHEEL_START_MILLIS) {
-                openWheel();
-                if (state != State.WHEEL) return;
-                wheel = true;
-            } else if (heldMillis >= WHEEL_START_MILLIS) {
-                return;
-            }
+        if (state == State.HOLDING && !keyHeld && heldMillis >= WHEEL_START_MILLIS) {
+            return;
         }
-        int x = Math.max(0, graphics.guiWidth() - Config.summonBottleRightOffset - BOTTLE_SIZE);
-        int y = Math.max(0, Math.min(graphics.guiHeight() - BOTTLE_SIZE,
-                (graphics.guiHeight() - BOTTLE_SIZE) / 2 + Config.summonBottleVerticalOffset));
+        int x = bottleX(graphics, BOTTLE_SIZE);
+        int y = bottleY(graphics, BOTTLE_SIZE);
         float rotation;
         ResourceLocation texture;
         if (wheel || heldMillis >= RELEASE_TEXTURE_MILLIS) {
@@ -199,11 +219,14 @@ public final class SummonKeyHandler {
         }
 
         graphics.pose().pushPose();
-        graphics.pose().translate(x + BOTTLE_SIZE / 2.0F, y + BOTTLE_SIZE / 2.0F, 0.0F);
-        graphics.pose().mulPose(Axis.ZP.rotationDegrees(-rotation));
-        graphics.pose().translate(-BOTTLE_SIZE / 2.0F, -BOTTLE_SIZE / 2.0F, 0.0F);
-        graphics.blit(texture, 0, 0, 0, 0, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE);
-        graphics.pose().popPose();
+        try {
+            graphics.pose().translate(x + BOTTLE_SIZE / 2.0F, y + BOTTLE_SIZE / 2.0F, 0.0F);
+            graphics.pose().mulPose(Axis.ZP.rotationDegrees(-rotation));
+            graphics.pose().translate(-BOTTLE_SIZE / 2.0F, -BOTTLE_SIZE / 2.0F, 0.0F);
+            graphics.blit(texture, 0, 0, 0, 0, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE, BOTTLE_SIZE);
+        } finally {
+            graphics.pose().popPose();
+        }
     }
 
     private static void openWheel() {
@@ -213,8 +236,14 @@ public final class SummonKeyHandler {
             state = State.IDLE;
             return;
         }
+        if (!snapshotsRequested) {
+            snapshotsRequested = true;
+            requestSnapshots();
+        }
+        SummonWheelScreen wheel = new SummonWheelScreen();
+        activeWheel = wheel;
         state = State.WHEEL;
-        minecraft.setScreen(new SummonWheelScreen());
+        minecraft.setScreen(wheel);
     }
 
     private static void requestSnapshots() {
@@ -245,7 +274,9 @@ public final class SummonKeyHandler {
     public static void completeWheel(SummonWheelScreen wheel, UUID selectedPet, int selectedSlot) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.screen == wheel) minecraft.setScreen(null);
+        if (activeWheel == wheel) activeWheel = null;
         state = State.IDLE;
+        snapshotsRequested = false;
         if (selectedPet != null) {
             sendSummon(selectedPet);
             if (selectedSlot >= 1) {
@@ -256,13 +287,20 @@ public final class SummonKeyHandler {
     }
 
     public static void wheelRemoved(SummonWheelScreen wheel) {
-        if (Minecraft.getInstance().screen != wheel && state == State.WHEEL) state = State.IDLE;
+        if (activeWheel == wheel) {
+            activeWheel = null;
+            if (state == State.WHEEL) state = State.IDLE;
+        } else if (state == State.WHEEL && Minecraft.getInstance().screen != wheel) {
+            state = State.IDLE;
+        }
     }
 
     private static void refreshPlayer(UUID playerUuid) {
         if (!playerUuid.equals(activePlayer)) {
             activePlayer = playerUuid;
             lastSummonedPet = null;
+            activeWheel = null;
+            keyHeld = false;
             state = State.IDLE;
         }
     }
