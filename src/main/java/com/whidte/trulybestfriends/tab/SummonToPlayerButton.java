@@ -189,6 +189,7 @@ class SummonToPlayerButton extends TabWidget {
                 nbt.remove("TBF_State");
                 nbt.remove("DeathTime");
                 nbt.remove("HurtTime");
+                screen.markNbtCacheMutated();
             }
             trulybestfriends.CHANNEL.sendToServer(new RevivePetPacket(screen.getSelectedUuid()));
             return;
@@ -210,6 +211,7 @@ class SummonToPlayerButton extends TabWidget {
                 CompoundTag nbt = screen.getSelectedNbt();
                 if (nbt != null) {
                     nbt.remove("Recalled");
+                    screen.markNbtCacheMutated();
                 }
             }
             // 召唤放出后宠物落在玩家身边，旧位置的临时点作废。

@@ -13,7 +13,7 @@
 | Java 工具链 | Java 21 | Java 17 |
 | 模组清单 | `src/main/resources/META-INF/neoforge.mods.toml` | `src/main/resources/META-INF/mods.toml` |
 | Mixin 配置 | `trulybestfriends.mixins.json`（`JAVA_21`） | `trulybestfriends.mixins.json`（`JAVA_17`，含 refmap） |
-| 主源码数量 | 101 | 98 |
+| 主源码数量 | 102 | 99 |
 
 ## 2. 依赖与软兼容项目
 
@@ -77,14 +77,15 @@
 - 数据包（C2S / S2C）：`AreaRecallPacket`、`ConvertRecalledGolemToItemPacket`、`DeletePetDataPacket`、`DirectTeleportPetToPlayerPacket`、`HealPetPacket`、`OpenPetScreenPacket`、`PetWarningPacket`、`RecallPetPacket`、`ReleaseRecalledPetPacket`、`RequestPetDataPacket`、`RequestTeamDataPacket`、`RevivePetPacket`、`SableSubLevelSyncPacket`（仅 `1.21.1`）、`SetLastSummonPacket`、`SetPriorityPacket`、`SetTeamMemberPacket`、`SummonPetPacket`、`SummonTeamPacket`、`SyncPetDataPacket`、`TeamDataPacket`、`TeleportPetToPlayerPacket`、`TeleportToPetPacket`、`UnbindRecalledGroupPacket`
 
 ### `client`
-- `AreaRecallKeyHandler`、`AreaRecallRangeRenderer`、`ClientPacketHandlers`、`ModParticleTypes`、`PetWaypointTracker`、`ShortPortalParticle`、`SummonKeyHandler`
-- 仅 `1.21.1`：`TrulyClient`
-- 仅 `master`：`ClientEvents`
+- `AreaRecallKeyHandler`、`AreaRecallRangeRenderer`、`ClientPacketHandlers`、`ModParticleTypes`、`PetWaypointTracker`、`ShortPortalParticle`、`SummonKeyHandler`（支持键盘与鼠标按键/侧键绑定）
+- 仅 `1.21.1`：`TrulyClient`（监听 `InputEvent.Key` 与 `InputEvent.MouseButton.Post`）
+- 仅 `master`：`ClientEvents`（监听 `InputEvent.Key` 与 `InputEvent.MouseButton.Post`）
 
 ### `tab`（UI / 轮盘 / L2Tabs 入口）
-- 主界面与常量：`TrulyScreen`、`TrulyConstants`、`L2TabsIntegration`、`PetDataLoader`、`PetEntry`、`PetDetailsSidebar`、`PetHealthTooltip`、`PreviewEntityCache`、`RenderHelper`、`HoverDelay`、`ListSortMode`、`TabWidget`、`TeamBanners`
-- 按钮与下拉：`ActionButton`、`CompactDropdown`、`DeleteButton`、`HealButton`、`IconNavigationButton`、`SearchModeButton`、`SideTabButton`、`SpeciesDropdown`、`SquadSummonButton`、`SummonToPlayerButton`、`TeamSelectorButton`
-- 召唤轮盘：`SummonWheelData`、`SummonWheelScreen`
+- 主界面与常量：`TrulyScreen`（含紧凑/全屏自适应双栏视图、动态网格列数与 `enableScissor` 裁剪）、`TrulyConstants`、`L2TabsIntegration`、`PetDataLoader`、`PetEntry`、`PetDetailsSidebar`（紧凑滑出侧边栏与全屏左栏内嵌合并详情列表，持久化 `detailsSidebarOpen` 与 `fullscreenMode`）、`PetHealthTooltip`、`PreviewEntityCache`、`RenderHelper`、`HoverDelay`、`ListSortMode`、`TabWidget`、`TeamBanners`
+- 按钮与下拉：`ActionButton`、`CompactDropdown`、`DeleteButton`、`GridColumnsButton`、`HealButton`、`IconNavigationButton`、`SearchModeButton`、`SideTabButton`、`SpeciesDropdown`、`SquadSummonButton`、`SummonToPlayerButton`、`TeamSelectorButton`
+- 召唤轮盘：`SummonWheelData`、`SummonWheelScreen`（支持每队独立的 `AreaRecallSlot` 群体收回槽位、滚轮调距与粒子范围预览）
+- 贴图精灵（`assets/truly_best_friends/textures/gui/`）：`1.21.1` 在 `sprites/` 下提供 `panel_bg` / `inset_bg` / `preview_bg`（含 `.png.mcmeta` `nine_slice` 配置），`master` 在 `gui/` 下由 `RenderHelper.blitNineSlice` 绘制；双分支新增 `fullscreen_enter.png` / `fullscreen_exit.png`
 
 ## 4. 验证与冒烟测试（`src/test/java`）
 - 根包：`ClearOnDeathCleanupSmokeTest`、`ConfigDimensionTest`、`EnhancedPetAiSmokeTest`、`EntityTypeListMatcherSmokeTest`、`ExternalCompatContractSmokeTest`、`OwnerNbtResolverSmokeTest`、`PetIndexBlacklistTest`、`ReviveCooldownTest`、`ReviveCostResolverSmokeTest`、`ReviveProtectionSmokeTest`、`TbfOwnerTagTest`

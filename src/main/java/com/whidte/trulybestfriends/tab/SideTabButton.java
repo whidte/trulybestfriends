@@ -61,7 +61,7 @@ class SideTabButton extends TabWidget {
     public void onClick(double mouseX, double mouseY) {
         // 点当前页不做任何事，省掉一次无谓的界面重建。
         if (isCurrentPage()) return;
-        Minecraft.getInstance().setScreen(new TrulyScreen(getMessage(), null, squadPage));
+        Minecraft.getInstance().setScreen(new TrulyScreen(getMessage(), screen.getSelectedUuid(), squadPage));
     }
 
     /** 正在由 {@link #renderBehindPanel} 绘制（此时控件层那一次要跳过）。 */

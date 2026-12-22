@@ -24,6 +24,12 @@ public final class PetTeamData {
             "white", "purple", "red", "blue", "green", "black", "orange", "yellow");
     /** 3x3 编队网格所暴露的最高编号槽位。 */
     public static final int GRID_SLOT_COUNT = 8;
+    /** 每支队伍中「群体收回」图标的持久化槽位键（0 表示 8 只满员无空槽，1..8 表示槽位）。 */
+    public static final String AREA_RECALL_SLOT_TAG = "AreaRecallSlot";
+    /** 群体收回图标默认位置（下方格子）。 */
+    public static final int DEFAULT_AREA_RECALL_SLOT = 8;
+    /** 默认下方槽位被占时的顺位回退顺序：8(下) → 1(上) → 2(左上) → 3(左) → 4(左下) → 5(右上) → 6(右) → 7(右下)。 */
+    private static final int[] AREA_RECALL_FALLBACK_ORDER = {8, 1, 2, 3, 4, 5, 6, 7};
     private static final int VERSION = 1;
 
     private PetTeamData() {
@@ -36,6 +42,33 @@ public final class PetTeamData {
 
     public static boolean isValidSlot(int slot) {
         return slot >= 1 && slot <= GRID_SLOT_COUNT;
+    }
+
+    /** 解析群体收回图标的有效槽位；满 8 只返回 0，首选空槽有效则返回首选，否则按顺位取第一个空槽。 */
+    public static int resolveAreaRecallSlot(int preferredSlot, Set<Integer> occupiedSlots) {
+        if (occupiedSlots.size() >= GRID_SLOT_COUNT) {
+            return 0;
+        }
+        if (isValidSlot(preferredSlot) && !occupiedSlots.contains(preferredSlot)) {
+            return preferredSlot;
+        }
+        for (int candidate : AREA_RECALL_FALLBACK_ORDER) {
+            if (!occupiedSlots.contains(candidate)) {
+                return candidate;
+            }
+        }
+        return 0;
+    }
+
+    /** 计算队伍界面中应显示的群体收回槽位：仅当配置上限 ≥ 8 且已有 7 只宠物时隐藏，留空第 8 格以便放入第 8 只宠物。 */
+    public static int visibleSquadUiAreaRecallSlot(int areaRecallSlot, int memberCount, int capacity) {
+        if (!isValidSlot(areaRecallSlot) || memberCount >= GRID_SLOT_COUNT) {
+            return 0;
+        }
+        if (capacity >= GRID_SLOT_COUNT && memberCount == GRID_SLOT_COUNT - 1) {
+            return 0;
+        }
+        return areaRecallSlot;
     }
 
     /** 返回成员 UUID，而不向数据包处理器暴露持久化的 NBT 布局。 */
@@ -159,13 +192,13 @@ public final class PetTeamData {
         return commit(ownerDir, stored, updated);
     }
 
-    /** 把成员移动到另一个编号槽位，若该槽位有占用者则与之交换。 */
+    /** 把成员或群体收回图标移动到另一个编号槽位，若该槽位有占用者（宠物或群体收回）则与之交换。 */
     public static synchronized CompoundTag moveMember(Path ownerDir, String color, int fromSlot, int toSlot)
             throws IOException {
         if (!isValidSlot(fromSlot) || !isValidSlot(toSlot) || fromSlot == toSlot) {
             return teamData(ownerDir);
         }
-        CompoundTag stored = readRaw(ownerDir);
+        CompoundTag stored = teamData(ownerDir);
         CompoundTag updated = stored.copy();
         CompoundTag team = teamTag(updated, color);
         CompoundTag from = null;
@@ -178,9 +211,22 @@ public final class PetTeamData {
             else if (memberSlot == toSlot)
                 to = member;
         }
-        if (from == null) return teamData(ownerDir);
-        from.putInt("Slot", toSlot);
-        if (to != null) to.putInt("Slot", fromSlot);
+        int areaSlot = team.getInt(AREA_RECALL_SLOT_TAG);
+        if (from != null) {
+            from.putInt("Slot", toSlot);
+            if (to != null) {
+                to.putInt("Slot", fromSlot);
+            } else if (areaSlot == toSlot) {
+                team.putInt(AREA_RECALL_SLOT_TAG, fromSlot);
+            }
+        } else if (areaSlot == fromSlot) {
+            team.putInt(AREA_RECALL_SLOT_TAG, toSlot);
+            if (to != null) {
+                to.putInt("Slot", fromSlot);
+            }
+        } else {
+            return stored;
+        }
         return commit(ownerDir, stored, updated);
     }
 
@@ -331,17 +377,25 @@ public final class PetTeamData {
             if (members.size() > capacity) {
                 members = new ArrayList<>(members.subList(0, capacity));
             }
+            Set<Integer> finalOccupiedSlots = new HashSet<>();
             ListTag memberTags = new ListTag();
             for (Member member : members) {
+                finalOccupiedSlots.add(member.slot());
                 CompoundTag memberTag = new CompoundTag();
                 memberTag.putInt("Slot", member.slot());
                 memberTag.putUUID("UUID", member.uuid());
                 memberTags.add(memberTag);
             }
 
+            int rawAreaRecall = sourceTeam.contains(AREA_RECALL_SLOT_TAG, Tag.TAG_INT)
+                    ? sourceTeam.getInt(AREA_RECALL_SLOT_TAG)
+                    : DEFAULT_AREA_RECALL_SLOT;
+            int resolvedAreaRecall = resolveAreaRecallSlot(rawAreaRecall, finalOccupiedSlots);
+
             CompoundTag team = new CompoundTag();
             team.putString("Color", color);
             team.put("Members", memberTags);
+            team.putInt(AREA_RECALL_SLOT_TAG, resolvedAreaRecall);
             teams.put(color, team);
         }
         normalized.put("Teams", teams);

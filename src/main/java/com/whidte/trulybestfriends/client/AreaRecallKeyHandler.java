@@ -67,6 +67,16 @@ public final class AreaRecallKeyHandler {
     /** 当本处理器接管了该事件时返回 true（调用方应取消该事件）。 */
     public static boolean onKeyInput(int keyCode, int scanCode, int action) {
         if (!AREA_RECALL_KEY.matches(keyCode, scanCode)) return false;
+        return handleAction(action);
+    }
+
+    /** 处理绑定到鼠标按键时的按下与松开。 */
+    public static boolean onMouseInput(int button, int action) {
+        if (!AREA_RECALL_KEY.matchesMouse(button)) return false;
+        return handleAction(action);
+    }
+
+    private static boolean handleAction(int action) {
         if (action == GLFW.GLFW_PRESS) {
             keyHeld = true;
             if (state == State.IDLE && SummonKeyHandler.canStartHold(Minecraft.getInstance())) {

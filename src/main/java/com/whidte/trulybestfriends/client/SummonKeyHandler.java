@@ -63,6 +63,16 @@ public final class SummonKeyHandler {
     /** 当本处理器接管了该事件时返回 true（调用方应取消该事件）。 */
     public static boolean onKeyInput(int keyCode, int scanCode, int action) {
         if (!matchesKey(keyCode, scanCode)) return false;
+        return handleAction(action);
+    }
+
+    /** 处理绑定到鼠标按键时的按下与松开。 */
+    public static boolean onMouseInput(int button, int action) {
+        if (!matchesMouse(button)) return false;
+        return handleAction(action);
+    }
+
+    private static boolean handleAction(int action) {
         if (action == GLFW.GLFW_PRESS) {
             keyHeld = true;
             if (state == State.IDLE && canStartHold(Minecraft.getInstance())) {
@@ -269,6 +279,10 @@ public final class SummonKeyHandler {
 
     public static boolean matchesKey(int keyCode, int scanCode) {
         return SUMMON_KEY.matches(keyCode, scanCode);
+    }
+
+    public static boolean matchesMouse(int button) {
+        return SUMMON_KEY.matchesMouse(button);
     }
 
     public static void completeWheel(SummonWheelScreen wheel, UUID selectedPet, int selectedSlot) {

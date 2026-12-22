@@ -89,9 +89,31 @@ public class TrulyScreen extends Screen {
 	ActionButton actionButton;
 	SummonToPlayerButton summonToPlayerButton;
 	IconNavigationButton detailsSidebarButton;
+	IconNavigationButton fullscreenButton;
 	private final PetDetailsSidebar detailsSidebar = new PetDetailsSidebar();
 	private final List<Renderable> topTabWidgets = new ArrayList<>();
 	private int sidebarShiftX = 0;
+	private boolean fullscreenMode;
+	private boolean preserveDataOnInit;
+	private UUID preservedSelectionOnInit;
+	// 动态布局字段（由 computeLayout() 计算；紧凑模式下列表/滚动条/编队坐标由 leftPos 动态推导）
+	private int gridColumns = COLUMNS;
+	private int gridRows = MAX_VISIBLE / COLUMNS;
+	private int autoMaxColumns = COLUMNS;
+	private int maxVisible = MAX_VISIBLE;
+	private int leftPaneX, leftPaneY, leftPaneW, leftPaneH;
+	private int previewBoxX, previewBoxY, previewBoxW, previewBoxH;
+	private int healthBarX, healthBarY, healthBarMiddleW = BAR_MIDDLE_WIDTH;
+	private int detailsBoxX, detailsBoxY, detailsBoxW, detailsBoxH;
+	private int rightPaneX, rightPaneY, rightPaneW, rightPaneH;
+	private int gridFrameX, gridFrameY, gridFrameW, gridFrameH;
+	private int fsListPanelX, fsListPanelY, fsGridClipLeft, fsGridClipTop, fsGridClipRight, fsGridClipBottom;
+	private int fsScrollbarX, fsScrollbarY, fsScrollbarH;
+	private int fsSquadGridX, fsSquadGridY;
+	private int toolbarControlY, toolbarColsBtnX;
+	private int toolbarSearchToggleX, toolbarSearchX, toolbarSearchW;
+	private int toolbarSortDropX, toolbarSortDropW, toolbarSortBtnX;
+	private static final int GRID_COLS_BUTTON_W = 18;
 	/** 面板右侧竖排的两个页面标签（1.20.1 的 L2Tabs 做不了侧标签，由本模组自绘）。 */
 	SideTabButton petsSideTab;
 	SideTabButton squadSideTab;
@@ -100,16 +122,19 @@ public class TrulyScreen extends Screen {
 	boolean squadMode = false;
 	private int selectedTeamIndex;
 	private final Map<String, Map<Integer, UUID>> teamMembers = new java.util.HashMap<>();
+	private final Map<String, Integer> teamAreaRecallSlots = new java.util.HashMap<>();
 	private int teamCapacity = Config.maxPendingSummons;
 	private boolean squadDragPending;
 	private boolean squadDragConsumed;
 	private boolean squadDragging;
 	private boolean squadDragFromGrid;
+	private boolean squadDragAreaRecall;
 	private UUID squadDragUuid;
 	private int squadDragSourceSlot = -1;
 	private double squadDragStartX;
 	private double squadDragStartY;
 	private final HoverDelay emptySlotHoverDelay = new HoverDelay();
+	private final HoverDelay areaRecallSlotHoverDelay = new HoverDelay();
 	private final Map<UUID, CachedGolemTooltip> golemTooltipCache = new java.util.HashMap<>();
 	private final List<Renderable> renderDropdowns = new ArrayList<>(2);
 	private final List<TabWidget> tooltipWidgets = new ArrayList<>(6);
@@ -129,6 +154,7 @@ public class TrulyScreen extends Screen {
 	private record CachedGolemTooltip(CompoundTag nbtRef, ItemStack stack) {}
 	private SpeciesDropdown speciesFilterButton;
 	CompactDropdown<ListSortMode> sortModeDropdown;
+	GridColumnsButton gridColsButton;
 	IconNavigationButton sortButton;
 	private EditBox searchBox;
 	private boolean searchMode;
@@ -190,10 +216,213 @@ public class TrulyScreen extends Screen {
 	 */
 	public TrulyScreen(Component title, UUID initialSelection, boolean squadMode) {
 		super(title);
-		this.imageWidth = 176;
-		this.imageHeight = 166;
+		this.fullscreenMode = PetDetailsSidebar.isFullscreen();
+		this.imageWidth = COMPACT_WIDTH;
+		this.imageHeight = COMPACT_HEIGHT;
 		this.initialSelection = initialSelection;
 		this.squadMode = squadMode;
+	}
+
+	boolean isFullscreenMode() {
+		return fullscreenMode;
+	}
+
+	int nbtCacheRevision() {
+		return nbtCacheRevision;
+	}
+
+	void markNbtCacheMutated() {
+		nbtCacheRevision++;
+	}
+
+	void toggleFullscreen() {
+		UUID current = getSelectedUuid();
+		if (current == null) current = lastRequestedSelection;
+		fullscreenMode = !fullscreenMode;
+		PetDetailsSidebar.setFullscreen(fullscreenMode);
+		detailsSidebar.resetHover();
+		collapseToolbarDropdowns(null);
+		if (teamSelectorButton != null) teamSelectorButton.collapse();
+		preserveDataOnInit = true;
+		preservedSelectionOnInit = current;
+		this.setFocused(null);
+		this.rebuildWidgets();
+	}
+
+	private void collapseToolbarDropdowns(Object except) {
+		if (speciesFilterButton != null && speciesFilterButton != except) speciesFilterButton.collapse();
+		if (sortModeDropdown != null && sortModeDropdown != except) sortModeDropdown.collapse();
+	}
+
+	int autoMaxColumns() {
+		return autoMaxColumns;
+	}
+
+	void applyGridColumnsChange(int newCols) {
+		PetDetailsSidebar.setFullscreenGridCols(newCols);
+		collapseToolbarDropdowns(null);
+		preserveDataOnInit = true;
+		preservedSelectionOnInit = getSelectedUuid() != null ? getSelectedUuid() : lastRequestedSelection;
+		this.setFocused(null);
+		this.rebuildWidgets();
+	}
+
+	private int listPanelX() {
+		return fullscreenMode ? fsListPanelX : this.leftPos + LIST_PANEL_OFFSET_X;
+	}
+
+	private int listPanelY() {
+		return fullscreenMode ? fsListPanelY : this.topPos + LIST_PANEL_OFFSET_Y;
+	}
+
+	private int gridClipLeft() {
+		return fullscreenMode ? fsGridClipLeft : this.leftPos + LIST_PANEL_OFFSET_X;
+	}
+
+	private int gridClipTop() {
+		return fullscreenMode ? fsGridClipTop : this.topPos + LIST_PANEL_OFFSET_Y;
+	}
+
+	private int gridClipRight() {
+		return fullscreenMode ? fsGridClipRight
+				: this.leftPos + LIST_PANEL_OFFSET_X + ENTRY_WIDTH + (COLUMNS - 1) * ENTRY_COLUMN_STEP;
+	}
+
+	private int gridClipBottom() {
+		return fullscreenMode ? fsGridClipBottom : this.topPos + LIST_PANEL_OFFSET_Y + LIST_PANEL_HEIGHT;
+	}
+
+	private int scrollbarX() {
+		return fullscreenMode ? fsScrollbarX : this.leftPos + SCROLLBAR_OFFSET_X;
+	}
+
+	private int scrollbarY() {
+		return fullscreenMode ? fsScrollbarY : this.topPos + LIST_PANEL_OFFSET_Y;
+	}
+
+	private int scrollbarH() {
+		return fullscreenMode ? fsScrollbarH : LIST_PANEL_HEIGHT;
+	}
+
+	private int squadGridX() {
+		return fullscreenMode ? fsSquadGridX : this.leftPos + SQUAD_GRID_X;
+	}
+
+	private int squadGridY() {
+		return fullscreenMode ? fsSquadGridY : this.topPos + SQUAD_GRID_Y;
+	}
+
+	private void computeLayout() {
+		if (!fullscreenMode) {
+			this.imageWidth = COMPACT_WIDTH;
+			this.imageHeight = COMPACT_HEIGHT;
+			this.leftPos = (this.width - this.imageWidth) / 2;
+			this.topPos = (this.height - this.imageHeight) / 2;
+			this.gridColumns = COLUMNS;
+			this.gridRows = MAX_VISIBLE / COLUMNS;
+			this.maxVisible = MAX_VISIBLE;
+			this.healthBarMiddleW = BAR_MIDDLE_WIDTH;
+			return;
+		}
+
+		int sideTabReserve = SideTabButton.TAB_WIDTH - 4;
+		int maxW = Math.max(240, this.width - FULLSCREEN_MARGIN_X * 2 - sideTabReserve);
+		int maxH = Math.max(166, this.height - FULLSCREEN_MARGIN_TOP - FULLSCREEN_MARGIN_BOTTOM);
+
+		// 先按窗口最大可用宽度计算自动最大列数，再根据用户选择的列数收缩全屏 GUI 宽度。
+		int fixedHorizontalOverhead = FULLSCREEN_PANEL_PAD * 2 + FULLSCREEN_LEFT_PANE_WIDTH
+				+ FULLSCREEN_PANE_GAP + 12;
+		int maxGridInnerW = Math.max(ENTRY_WIDTH, maxW - fixedHorizontalOverhead);
+		autoMaxColumns = Math.max(1, (maxGridInnerW - 1) / ENTRY_COLUMN_STEP);
+		int prefCols = PetDetailsSidebar.getFullscreenGridCols();
+		gridColumns = (prefCols > 0 && autoMaxColumns >= 3)
+				? Mth.clamp(prefCols, 3, autoMaxColumns) : autoMaxColumns;
+
+		if (gridColumns < autoMaxColumns) {
+			int colsPixelW = gridColumns * ENTRY_COLUMN_STEP + 1;
+			int desiredRightPaneW = Math.max(146, colsPixelW + 14);
+			int desiredTotalW = FULLSCREEN_PANEL_PAD * 2 + FULLSCREEN_LEFT_PANE_WIDTH
+					+ FULLSCREEN_PANE_GAP + desiredRightPaneW;
+			this.imageWidth = Math.min(maxW, desiredTotalW);
+		} else {
+			this.imageWidth = maxW;
+		}
+		this.imageHeight = maxH;
+		this.leftPos = Math.max(FULLSCREEN_MARGIN_X, (this.width - (this.imageWidth + sideTabReserve)) / 2);
+		this.topPos = FULLSCREEN_MARGIN_TOP
+				+ Math.max(0, (this.height - FULLSCREEN_MARGIN_TOP - FULLSCREEN_MARGIN_BOTTOM - this.imageHeight) / 2);
+
+		// 左栏固定 150px
+		leftPaneX = this.leftPos + FULLSCREEN_PANEL_PAD;
+		leftPaneY = this.topPos + FULLSCREEN_PANEL_PAD;
+		leftPaneW = FULLSCREEN_LEFT_PANE_WIDTH;
+		leftPaneH = this.imageHeight - FULLSCREEN_PANEL_PAD * 2;
+
+		if (!squadMode) {
+			previewBoxX = leftPaneX;
+			previewBoxY = leftPaneY;
+			previewBoxW = FULLSCREEN_PREVIEW_W;
+			previewBoxH = Mth.clamp(leftPaneH / 3, 54, 76);
+			healthBarX = leftPaneX;
+			healthBarY = previewBoxY + previewBoxH + 5;
+			healthBarMiddleW = leftPaneW - 12 - 10;
+			int summonY = healthBarY + 12;
+			detailsBoxX = leftPaneX;
+			detailsBoxY = summonY + 24;
+			detailsBoxW = leftPaneW;
+			detailsBoxH = Math.max(36, (leftPaneY + leftPaneH) - detailsBoxY);
+		} else {
+			fsSquadGridX = leftPaneX + 74;
+			fsSquadGridY = leftPaneY + 6;
+			detailsBoxX = leftPaneX;
+			detailsBoxY = leftPaneY + FULLSCREEN_SQUAD_HEADER_H + 4;
+			detailsBoxW = leftPaneW;
+			detailsBoxH = Math.max(36, (leftPaneY + leftPaneH) - detailsBoxY);
+		}
+
+		// 右栏流式自适应宽度
+		rightPaneX = leftPaneX + leftPaneW + FULLSCREEN_PANE_GAP;
+		rightPaneY = leftPaneY;
+		rightPaneW = Math.max(96, (this.leftPos + this.imageWidth - FULLSCREEN_PANEL_PAD) - rightPaneX);
+		rightPaneH = leftPaneH;
+
+		// 网格内嵌框（覆盖整个右栏高度，包含顶部工具栏深色标题带，使遮罩上下与主面板边距完全对称）
+		gridFrameX = rightPaneX;
+		gridFrameY = rightPaneY;
+		gridFrameW = rightPaneW;
+		gridFrameH = Math.max(ENTRY_HEIGHT + 18, rightPaneH);
+
+		// 工具栏位于内嵌框顶部深色条带内（y = gridFrameY + 1 .. gridFrameY + 16）
+		// 左侧：全屏切换 + 列数点击/滚轮切换；右侧：搜索切换/搜索框/筛选框 + 排序下拉 + 排序方向按钮
+		toolbarControlY = gridFrameY + 2;
+		toolbarColsBtnX = gridFrameX + 3 + FULLSCREEN_BUTTON_SIZE + 2;
+		int leftGroupEnd = toolbarColsBtnX + GRID_COLS_BUTTON_W + 3;
+
+		toolbarSortBtnX = gridFrameX + gridFrameW - 3 - SORT_BUTTON_SIZE;
+		int gap = LIST_CONTROL_GAP_X;
+		int avail = Math.max(48, (toolbarSortBtnX - gap) - (leftGroupEnd + SEARCH_TOGGLE_SIZE + gap));
+		toolbarSortDropW = Mth.clamp(avail * 42 / 100, 38, 60);
+		toolbarSearchW = Math.min(84, Math.max(28, avail - toolbarSortDropW - gap));
+		toolbarSortDropX = toolbarSortBtnX - gap - toolbarSortDropW;
+		toolbarSearchX = toolbarSortDropX - gap - toolbarSearchW;
+		toolbarSearchToggleX = toolbarSearchX - gap - SEARCH_TOGGLE_SIZE;
+
+		fsScrollbarX = gridFrameX + gridFrameW - 2 - SCROLLBAR_WIDTH;
+		fsScrollbarY = gridFrameY + 16;
+		fsScrollbarH = Math.max(SCROLLBAR_THUMB_HEIGHT, (gridFrameY + gridFrameH - 2) - fsScrollbarY);
+		fsGridClipLeft = gridFrameX + 2;
+		fsGridClipTop = gridFrameY + 16;
+		fsGridClipRight = fsScrollbarX - 2;
+		fsGridClipBottom = gridFrameY + gridFrameH - 2;
+
+		int gridInnerW = Math.max(ENTRY_WIDTH, fsGridClipRight - fsGridClipLeft);
+		int gridInnerH = Math.max(ENTRY_HEIGHT, fsGridClipBottom - fsGridClipTop);
+		gridRows = Math.max(1, (gridInnerH - 1) / ENTRY_ROW_STEP);
+		maxVisible = gridColumns * gridRows;
+
+		int usedW = gridColumns * ENTRY_COLUMN_STEP + 1;
+		fsListPanelX = fsGridClipLeft + Math.max(0, (gridInnerW - usedW) / 2);
+		fsListPanelY = fsGridClipTop;
 	}
 
 	/** 当前是否为「队伍」页；右侧标签据此决定哪个处于选中态。 */
@@ -247,7 +476,7 @@ public class TrulyScreen extends Screen {
 			return;
 		}
 		selectedPetIndex = index;
-		scrollOffset = (index / COLUMNS) * COLUMNS;
+		scrollOffset = (index / gridColumns) * gridColumns;
 		snapScrollOffset();
 		finishPetListUpdate(false, true);
 	}
@@ -313,6 +542,7 @@ public class TrulyScreen extends Screen {
 	}
 
 	private void applySidebarLayoutShift() {
+		if (fullscreenMode) return;
 		int baseLeft = (this.width - this.imageWidth) / 2;
 		int targetLeft = isDetailsSidebarOpen()
 				? Math.max(DETAILS_SIDEBAR_WIDTH + 2,
@@ -357,7 +587,7 @@ public class TrulyScreen extends Screen {
 		}
 	}
 
-	private List<Component> getBoundGroupDisplayNames(UUID groupId) {
+	List<Component> getBoundGroupDisplayNames(UUID groupId) {
 		if (groupId == null)
 			return List.of();
 		if (groupId.equals(cachedBoundGroupId) && cachedBoundGroupRevision == nbtCacheRevision) {
@@ -440,8 +670,7 @@ public class TrulyScreen extends Screen {
 		searchBox = null;
 		topTabWidgets.clear();
 		sidebarShiftX = 0;
-		this.leftPos = (this.width - this.imageWidth) / 2;
-		this.topPos = (this.height - this.imageHeight) / 2;
+		computeLayout();
 
 		// L2Tabs 标签栏集成
 		if (net.minecraftforge.fml.ModList.get().isLoaded("l2tabs")) {
@@ -455,7 +684,19 @@ public class TrulyScreen extends Screen {
 			}
 		}
 
-		saveSelectionThenReload();
+		if (preserveDataOnInit) {
+			preserveDataOnInit = false;
+			UUID targetSelection = preservedSelectionOnInit != null ? preservedSelectionOnInit : getSelectedUuid();
+			preservedSelectionOnInit = null;
+			lastRequestedSelection = targetSelection;
+			rebuildFilteredPetUuids(targetSelection, true);
+			rebuildPetWidgets();
+			if (hasSelection()) {
+				adjustScaleForCurrentPet();
+			}
+		} else {
+			saveSelectionThenReload();
+		}
 		addButtons();
 		addListControls();
 		applySidebarLayoutShift();
@@ -529,38 +770,74 @@ public class TrulyScreen extends Screen {
 	}
 
 	private void addButtons() {
-		healButton = this.addRenderableWidget(
-				new HealButton(this.leftPos + HEAL_X, this.topPos + HEAL_Y, this));
-		deleteButton = this.addRenderableWidget(
-				new DeleteButton(this.leftPos + DELETE_X, this.topPos + DELETE_Y, this));
-		actionButton = this.addRenderableWidget(
-				new ActionButton(this.leftPos + ACTION_X, this.topPos + ACTION_Y, this));
-		summonToPlayerButton = this.addRenderableWidget(new SummonToPlayerButton(
-				this.leftPos + SUMMON_TO_PLAYER_X, this.topPos + SUMMON_TO_PLAYER_Y, SUMMON_TO_PLAYER_W, this));
-		detailsSidebarButton = this.addRenderableWidget(new IconNavigationButton(
-				this.leftPos + DETAILS_BUTTON_X, this.topPos + DETAILS_BUTTON_Y, DETAILS_BUTTON_SIZE, BORDER_10,
-				this, this::isDetailsSidebarOpen, SIDEBAR_CLOSE_ICON, SIDEBAR_OPEN_ICON,
-				"trulybestfriends.sidebar.close", "trulybestfriends.sidebar.open", this::toggleDetailsSidebar));
+		tooltipWidgets.clear();
+		if (fullscreenMode) {
+			int btnColX = previewBoxX + previewBoxW + FULLSCREEN_PREVIEW_BUTTON_GAP;
+			int pairTop = previewBoxY + Math.max(0, (previewBoxH - 44) / 2);
+			healButton = this.addRenderableWidget(new HealButton(btnColX, pairTop, this));
+			actionButton = this.addRenderableWidget(new ActionButton(btnColX, pairTop + 24, this));
+			deleteButton = this.addRenderableWidget(new DeleteButton(previewBoxX + 2, previewBoxY + 2, this));
+			summonToPlayerButton = this.addRenderableWidget(new SummonToPlayerButton(
+					leftPaneX, healthBarY + 12, leftPaneW, this));
+			// 全屏模式左侧详情栏常驻，移除原有的折叠按钮。
+			detailsSidebarButton = null;
+			fullscreenButton = this.addRenderableWidget(new IconNavigationButton(
+					gridFrameX + 3, toolbarControlY + 1, FULLSCREEN_BUTTON_SIZE, BORDER_10,
+					this, this::isFullscreenMode, FULLSCREEN_EXIT_ICON, FULLSCREEN_ENTER_ICON,
+					"trulybestfriends.fullscreen.exit", "trulybestfriends.fullscreen.enter", this::toggleFullscreen));
+			squadSummonButton = this.addRenderableWidget(new SquadSummonButton(
+					fsSquadGridX + (SQUAD_GRID_SIZE - SQUAD_SUMMON_BUTTON_SIZE) / 2, leftPaneY + 76, this));
+			teamSelectorButton = this.addRenderableWidget(new TeamSelectorButton(
+					leftPaneX + 24, leftPaneY + 24, this));
+			tooltipWidgets.add(fullscreenButton);
+		} else {
+			healButton = this.addRenderableWidget(
+					new HealButton(this.leftPos + HEAL_X, this.topPos + HEAL_Y, this));
+			deleteButton = this.addRenderableWidget(
+					new DeleteButton(this.leftPos + DELETE_X, this.topPos + DELETE_Y, this));
+			actionButton = this.addRenderableWidget(
+					new ActionButton(this.leftPos + ACTION_X, this.topPos + ACTION_Y, this));
+			summonToPlayerButton = this.addRenderableWidget(new SummonToPlayerButton(
+					this.leftPos + SUMMON_TO_PLAYER_X, this.topPos + SUMMON_TO_PLAYER_Y, SUMMON_TO_PLAYER_W, this));
+			detailsSidebarButton = this.addRenderableWidget(new IconNavigationButton(
+					this.leftPos + DETAILS_BUTTON_X, this.topPos + DETAILS_BUTTON_Y, DETAILS_BUTTON_SIZE, BORDER_10,
+					this, this::isDetailsSidebarOpen, SIDEBAR_CLOSE_ICON, SIDEBAR_OPEN_ICON,
+					"trulybestfriends.sidebar.close", "trulybestfriends.sidebar.open", this::toggleDetailsSidebar));
+			fullscreenButton = this.addRenderableWidget(new IconNavigationButton(
+					this.leftPos - DETAILS_SIDEBAR_WIDTH + 5, this.topPos + 5, FULLSCREEN_BUTTON_SIZE, BORDER_10,
+					this, this::isFullscreenMode, FULLSCREEN_EXIT_ICON, FULLSCREEN_ENTER_ICON,
+					"trulybestfriends.fullscreen.exit", "trulybestfriends.fullscreen.enter", this::toggleFullscreen));
+			squadSummonButton = this.addRenderableWidget(new SquadSummonButton(
+					this.leftPos + SQUAD_SUMMON_X, this.topPos + SQUAD_SUMMON_Y, this));
+			teamSelectorButton = this.addRenderableWidget(new TeamSelectorButton(
+					this.leftPos + TEAM_SELECTOR_X, this.topPos + TEAM_SELECTOR_Y, this));
+			tooltipWidgets.add(detailsSidebarButton);
+			tooltipWidgets.add(fullscreenButton);
+		}
 		// 右侧竖排标签：贴在面板右边缘外、向右伸出，尺寸与位置对齐 1.21.1 的 TabType.RIGHT。
 		int sideTabX = this.leftPos + this.imageWidth - 4;
 		petsSideTab = this.addRenderableWidget(new SideTabButton(sideTabX, this.topPos, this, false, false));
 		squadSideTab = this.addRenderableWidget(new SideTabButton(
 				sideTabX, this.topPos + SideTabButton.TAB_STEP, this, true, true));
-		squadSummonButton = this.addRenderableWidget(new SquadSummonButton(
-				this.leftPos + SQUAD_SUMMON_X, this.topPos + SQUAD_SUMMON_Y, this));
-		teamSelectorButton = this.addRenderableWidget(new TeamSelectorButton(
-				this.leftPos + TEAM_SELECTOR_X, this.topPos + TEAM_SELECTOR_Y, this));
-		tooltipWidgets.clear();
-		tooltipWidgets.addAll(List.of(petsSideTab, squadSideTab, squadSummonButton, teamSelectorButton, detailsSidebarButton));
+		tooltipWidgets.addAll(List.of(petsSideTab, squadSideTab, squadSummonButton, teamSelectorButton));
 		updateButtonVisibility();
 	}
 
 	private void addListControls() {
+		int ctrlY = fullscreenMode ? toolbarControlY : this.topPos + LIST_CONTROLS_OFFSET_Y;
+		int searchX = fullscreenMode ? toolbarSearchX : this.leftPos + LIST_MODE_CONTROL_OFFSET_X;
+		int searchW = fullscreenMode ? toolbarSearchW : LIST_MODE_CONTROL_WIDTH;
+		int searchToggleX = fullscreenMode ? toolbarSearchToggleX : this.leftPos + SEARCH_TOGGLE_OFFSET_X;
+		int sortDropX = fullscreenMode ? toolbarSortDropX : this.leftPos + SORT_MODE_SELECTOR_X;
+		int sortDropW = fullscreenMode ? toolbarSortDropW : SORT_MODE_SELECTOR_WIDTH;
+		int sortBtnX = fullscreenMode ? toolbarSortBtnX : this.leftPos + SORT_BUTTON_X;
+		int sortBtnY = ctrlY + (LIST_CONTROL_HEIGHT - SORT_BUTTON_SIZE) / 2;
+
 		searchBox = new EditBox(
 				font(),
-				this.leftPos + LIST_MODE_CONTROL_OFFSET_X,
-				this.topPos + LIST_CONTROLS_OFFSET_Y,
-				LIST_MODE_CONTROL_WIDTH,
+				searchX,
+				ctrlY,
+				searchW,
 				LIST_CONTROL_HEIGHT,
 				Component.translatable("trulybestfriends.search.name"));
 		searchBox.setHint(Component.translatable("trulybestfriends.search.hint"));
@@ -575,40 +852,51 @@ public class TrulyScreen extends Screen {
 		refreshSpeciesFilterButton();
 
 		this.addRenderableWidget(new SearchModeButton(
-				this.leftPos + SEARCH_TOGGLE_OFFSET_X,
-				this.topPos + LIST_CONTROLS_OFFSET_Y,
+				searchToggleX,
+				ctrlY,
 				this));
 
 		sortModeDropdown = new CompactDropdown<>(
-				this.leftPos + SORT_MODE_SELECTOR_X,
-				this.topPos + LIST_CONTROLS_OFFSET_Y,
-				SORT_MODE_SELECTOR_WIDTH,
+				sortDropX,
+				ctrlY,
+				sortDropW,
 				LIST_CONTROL_HEIGHT,
 				this,
 				List.of(ListSortMode.values()),
 				sortMode,
 				Integer.MAX_VALUE,
-				false,
+				true,
 				ListSortMode::label,
 				this::setSortMode);
 		this.addRenderableWidget(sortModeDropdown);
 
 		sortButton = this.addRenderableWidget(new IconNavigationButton(
-				this.leftPos + SORT_BUTTON_X, this.topPos + SORT_BUTTON_Y, SORT_BUTTON_SIZE, BORDER_10,
+				sortBtnX, sortBtnY, SORT_BUTTON_SIZE, BORDER_10,
 				this, this::isSortAscending, SORT_ASCENDING_ICON, SORT_DESCENDING_ICON,
 				"trulybestfriends.sort.ascending", "trulybestfriends.sort.descending", this::toggleSortDirection));
 		tooltipWidgets.add(sortButton);
+
+		gridColsButton = null;
+		if (fullscreenMode) {
+			gridColsButton = this.addRenderableWidget(new GridColumnsButton(
+					toolbarColsBtnX, ctrlY, GRID_COLS_BUTTON_W, LIST_CONTROL_HEIGHT, this));
+			tooltipWidgets.add(gridColsButton);
+		}
 	}
 
 	private void refreshSpeciesFilterButton() {
 		if (searchBox == null) return;
 		if (speciesFilterButton != null) removeWidget(speciesFilterButton);
 
+		int ctrlY = fullscreenMode ? toolbarControlY : this.topPos + LIST_CONTROLS_OFFSET_Y;
+		int filterX = fullscreenMode ? toolbarSearchX : this.leftPos + LIST_MODE_CONTROL_OFFSET_X;
+		int filterW = fullscreenMode ? toolbarSearchW : LIST_MODE_CONTROL_WIDTH;
+
 		List<String> species = getAvailableSpeciesFilters();
 		speciesFilterButton = new SpeciesDropdown(
-				this.leftPos + LIST_MODE_CONTROL_OFFSET_X,
-				this.topPos + LIST_CONTROLS_OFFSET_Y,
-				LIST_MODE_CONTROL_WIDTH,
+				filterX,
+				ctrlY,
+				filterW,
 				LIST_CONTROL_HEIGHT,
 				this,
 				species,
@@ -705,14 +993,14 @@ public class TrulyScreen extends Screen {
 			selectedPetIndex = petUuids.isEmpty() ? -1 : 0;
 			scrollOffset = 0;
 		} else if (revealSelection) {
-			scrollOffset = (selectedPetIndex / COLUMNS) * COLUMNS;
+			scrollOffset = (selectedPetIndex / gridColumns) * gridColumns;
 			snapScrollOffset();
 		} else {
 			scrollOffset = previousScrollOffset;
 			snapScrollOffset();
 			if (selectedPetIndex != previousSelectedIndex
-					&& (selectedPetIndex < scrollOffset || selectedPetIndex >= scrollOffset + MAX_VISIBLE)) {
-				scrollOffset = (selectedPetIndex / COLUMNS) * COLUMNS;
+					&& (selectedPetIndex < scrollOffset || selectedPetIndex >= scrollOffset + maxVisible)) {
+				scrollOffset = (selectedPetIndex / gridColumns) * gridColumns;
 				snapScrollOffset();
 			}
 		}
@@ -839,7 +1127,7 @@ public class TrulyScreen extends Screen {
 				rebuildFilteredPetUuids(deletedSelectedPet ? null : previousSelection, false);
 				if (deletedSelectedPet) {
 					selectedPetIndex = petUuids.isEmpty() ? -1 : Math.min(Math.max(deletedIndex, 0), petUuids.size() - 1);
-					scrollOffset = selectedPetIndex < 0 ? 0 : (selectedPetIndex / COLUMNS) * COLUMNS;
+					scrollOffset = selectedPetIndex < 0 ? 0 : (selectedPetIndex / gridColumns) * gridColumns;
 					snapScrollOffset();
 					if (hasSelection()) adjustScaleForCurrentPet();
 				}
@@ -879,6 +1167,7 @@ public class TrulyScreen extends Screen {
 		if (summonToPlayerButton != null) summonToPlayerButton.visible = has && !isSelectedRecycledGolemInSpace();
 		if (squadSummonButton != null) squadSummonButton.visible = squadMode;
 		if (teamSelectorButton != null) teamSelectorButton.visible = squadMode;
+		if (fullscreenButton != null) fullscreenButton.visible = fullscreenMode || isDetailsSidebarOpen();
 		applySidebarLayoutShift();
 	}
 
@@ -907,6 +1196,8 @@ public class TrulyScreen extends Screen {
 		}
 		teamMembers.clear();
 		teamMembers.putAll(SummonWheelData.parseTeamSlots(data));
+		teamAreaRecallSlots.clear();
+		teamAreaRecallSlots.putAll(SummonWheelData.parseAreaRecallSlots(data, teamMembers));
 	}
 
 	/** 缓存界面关闭期间收到的队伍数据。 */
@@ -931,10 +1222,27 @@ public class TrulyScreen extends Screen {
 		return slots != null ? slots.get(slot) : null;
 	}
 
+	private int selectedTeamRawAreaRecallSlot() {
+		String color = selectedTeamColor();
+		int raw = teamAreaRecallSlots.getOrDefault(color, PetTeamData.DEFAULT_AREA_RECALL_SLOT);
+		return PetTeamData.resolveAreaRecallSlot(raw, selectedTeamSlots().keySet());
+	}
+
+	private int selectedTeamVisibleAreaRecallSlot() {
+		return PetTeamData.visibleSquadUiAreaRecallSlot(
+				selectedTeamRawAreaRecallSlot(), selectedTeamSlots().size(), teamCapacity);
+	}
+
+	private void refreshAreaRecallSlotLocally(String color) {
+		Map<Integer, UUID> slots = teamMembers.getOrDefault(color, Map.of());
+		int raw = teamAreaRecallSlots.getOrDefault(color, PetTeamData.DEFAULT_AREA_RECALL_SLOT);
+		teamAreaRecallSlots.put(color, PetTeamData.resolveAreaRecallSlot(raw, slots.keySet()));
+	}
+
 	/** 返回鼠标下方的编队槽位，若没有则返回 -1。 */
 	private int squadSlotAt(double mouseX, double mouseY) {
-		int gridX = this.leftPos + SQUAD_GRID_X;
-		int gridY = this.topPos + SQUAD_GRID_Y;
+		int gridX = squadGridX();
+		int gridY = squadGridY();
 		for (int cell = 0; cell < SQUAD_CELL_SLOTS.length; cell++) {
 			if (SQUAD_CELL_SLOTS[cell] < 0) continue;
 			int column = cell % 3;
@@ -982,15 +1290,30 @@ public class TrulyScreen extends Screen {
 	private void resolveSquadDrop(double mouseX, double mouseY) {
 		int slot = squadSlotAt(mouseX, mouseY);
 		String color = selectedTeamColor();
-		if (slot < 0) {
+		if (squadDragAreaRecall) {
+			if (slot >= 0 && slot != squadDragSourceSlot) {
+				UUID targetPet = squadMemberAtSlot(slot);
+				if (targetPet != null) {
+					moveSquadMemberLocally(color, slot, squadDragSourceSlot);
+				}
+				teamAreaRecallSlots.put(color, slot);
+				trulybestfriends.CHANNEL.sendToServer(
+						SetTeamMemberPacket.move(selectedTeamIndex, squadDragSourceSlot, slot));
+			}
+		} else if (slot < 0) {
 			if (squadDragFromGrid && squadDragSourceSlot >= 0) {
 				removeSquadMemberLocally(color, squadDragUuid);
+				refreshAreaRecallSlotLocally(color);
 				trulybestfriends.CHANNEL.sendToServer(
 						SetTeamMemberPacket.remove(selectedTeamIndex, squadDragUuid));
 			}
 		} else if (squadDragFromGrid) {
 			if (squadDragSourceSlot >= 0 && squadDragSourceSlot != slot) {
+				int areaSlot = selectedTeamRawAreaRecallSlot();
 				moveSquadMemberLocally(color, squadDragSourceSlot, slot);
+				if (slot == areaSlot) {
+					teamAreaRecallSlots.put(color, squadDragSourceSlot);
+				}
 				trulybestfriends.CHANNEL.sendToServer(
 						SetTeamMemberPacket.move(selectedTeamIndex, squadDragSourceSlot, slot));
 			}
@@ -1001,6 +1324,7 @@ public class TrulyScreen extends Screen {
 			boolean occupied = squadMemberAtSlot(slot) != null;
 			if (count < teamCapacity || member || occupied) {
 				assignSquadMemberLocally(color, slot, squadDragUuid);
+				refreshAreaRecallSlotLocally(color);
 			}
 			trulybestfriends.CHANNEL.sendToServer(
 					SetTeamMemberPacket.assign(selectedTeamIndex, slot, squadDragUuid));
@@ -1008,11 +1332,24 @@ public class TrulyScreen extends Screen {
 		clearSquadDrag();
 	}
 
+	private void startSquadAreaRecallDrag(int sourceSlot, double mx, double my) {
+		squadDragPending = true;
+		squadDragConsumed = true;
+		squadDragging = false;
+		squadDragFromGrid = true;
+		squadDragAreaRecall = true;
+		squadDragUuid = null;
+		squadDragSourceSlot = sourceSlot;
+		squadDragStartX = mx;
+		squadDragStartY = my;
+	}
+
 	private void startSquadDrag(boolean consumed, boolean fromGrid, UUID uuid, int sourceSlot, double mx, double my) {
 		squadDragPending = true;
 		squadDragConsumed = consumed;
 		squadDragging = false;
 		squadDragFromGrid = fromGrid;
+		squadDragAreaRecall = false;
 		squadDragUuid = uuid;
 		squadDragSourceSlot = sourceSlot;
 		squadDragStartX = mx;
@@ -1022,6 +1359,7 @@ public class TrulyScreen extends Screen {
 	private void clearSquadDrag() {
 		squadDragging = false;
 		squadDragFromGrid = false;
+		squadDragAreaRecall = false;
 		squadDragUuid = null;
 		squadDragSourceSlot = -1;
 	}
@@ -1034,6 +1372,10 @@ public class TrulyScreen extends Screen {
 
 	// === 缩放 ===
 
+	private float previewBaseScale() {
+		return fullscreenMode ? BASE_SCALE * Math.min(1.25f, previewBoxH / 56f) : BASE_SCALE;
+	}
+
 	void adjustScaleForCurrentPet() {
 		UUID uuid = getSelectedUuid();
 		if (uuid == null) return;
@@ -1042,7 +1384,7 @@ public class TrulyScreen extends Screen {
 		// 存储原始自动计算的缩放值，作为滚轮缩放的参考
 		// 边界。currentScale 被重置为该值，这样切换宠物时会丢弃
 		// 上一只宠物的手动缩放。
-		this.referenceScale = computePreviewScale(entity, BASE_SCALE);
+		this.referenceScale = computePreviewScale(entity, previewBaseScale());
 		this.currentScale = this.referenceScale;
 	}
 
@@ -1052,7 +1394,7 @@ public class TrulyScreen extends Screen {
 		LivingEntity entity = getPreviewEntity(uuid);
 		if (entity == null) return;
 
-		float newReferenceScale = computePreviewScale(entity, BASE_SCALE);
+		float newReferenceScale = computePreviewScale(entity, previewBaseScale());
 		float zoomRatio = referenceScale > 0.0f && Float.isFinite(currentScale)
 				? currentScale / referenceScale
 				: 1.0f;
@@ -1113,11 +1455,12 @@ public class TrulyScreen extends Screen {
 	// === 滚动 / 排序 ===
 
 	private int getMaxScrollOffset() {
-		return Math.max(0, (petUuids.size() - 1) / COLUMNS - (MAX_VISIBLE / COLUMNS - 1)) * COLUMNS;
+		if (petUuids.isEmpty()) return 0;
+		return Math.max(0, (petUuids.size() - 1) / gridColumns - (gridRows - 1)) * gridColumns;
 	}
 
 	private void snapScrollOffset() {
-		scrollOffset = (scrollOffset / COLUMNS) * COLUMNS;
+		scrollOffset = (scrollOffset / gridColumns) * gridColumns;
 		scrollOffset = Mth.clamp(scrollOffset, 0, getMaxScrollOffset());
 	}
 
@@ -1128,14 +1471,14 @@ public class TrulyScreen extends Screen {
 		}
 		toRemove.forEach(this::removeWidget);
 
-		int listX = this.leftPos + LIST_PANEL_OFFSET_X;
-		int listY = this.topPos + LIST_PANEL_OFFSET_Y;
-		int endIdx = Math.min(scrollOffset + MAX_VISIBLE, petUuids.size());
+		int listX = listPanelX();
+		int listY = listPanelY();
+		int endIdx = Math.min(scrollOffset + maxVisible, petUuids.size());
 
 		for (int i = scrollOffset; i < endIdx; i++) {
 			int pos = i - scrollOffset;
-			int col = pos % COLUMNS;
-			int row = pos / COLUMNS;
+			int col = pos % gridColumns;
+			int row = pos / gridColumns;
 			UUID uuid = petUuids.get(i);
 			Component name = getPetDisplayName(uuid);
 			this.addRenderableWidget(new PetEntry(
@@ -1225,36 +1568,85 @@ public class TrulyScreen extends Screen {
 		// 未选中的侧标签画在面板之前：面板会盖住它贴近边缘的那一截，看起来像从背后伸出。
 		if (petsSideTab != null) petsSideTab.renderBehindPanel(g, mouseX, mouseY, partialTick);
 		if (squadSideTab != null) squadSideTab.renderBehindPanel(g, mouseX, mouseY, partialTick);
-		g.blit(TEXTURE, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight);
-		if (!squadMode) {
-			withBlend(() -> g.blit(PET_PREVIEW_BACKGROUND,
-					this.leftPos + PET_PREVIEW_BACKGROUND_X,
-					this.topPos + PET_PREVIEW_BACKGROUND_Y,
-					0, 0,
-					PET_PREVIEW_BACKGROUND_SIZE, PET_PREVIEW_BACKGROUND_SIZE,
-					PET_PREVIEW_BACKGROUND_SIZE, PET_PREVIEW_BACKGROUND_SIZE));
+
+		if (fullscreenMode) {
+			RenderHelper.blitNineSlice(g, PANEL_BG_TEXTURE, this.leftPos, this.topPos,
+					this.imageWidth, this.imageHeight, 0, 0, 16, 16, 4, 16, 16);
+			RenderHelper.blitNineSlice(g, INSET_BG_TEXTURE, gridFrameX, gridFrameY,
+					gridFrameW, gridFrameH, 0, 0, 16, 16, 2, 16, 16);
+			// 顶部深色工具栏遮罩条带（与 empty.png 上部 #373737 条带一致），覆盖上方一排按钮。
+			g.fill(gridFrameX + 1, gridFrameY + 1, gridFrameX + gridFrameW - 1, gridFrameY + 16, 0xFF373737);
+			g.fill(fsScrollbarX, fsScrollbarY, fsScrollbarX + SCROLLBAR_WIDTH, fsScrollbarY + fsScrollbarH, 0xFF8B8B8B);
+			if (!squadMode) {
+				RenderHelper.blitNineSlice(g, PREVIEW_BG_TEXTURE, previewBoxX, previewBoxY,
+						previewBoxW, previewBoxH, 0, 0, 16, 16, 2, 16, 16);
+			} else {
+				// 队伍模式左栏顶部：旗帜选择 + 3x3 编队网格 + 队伍名与人数 + 群体召唤按钮
+				RenderHelper.blitNineSlice(g, INSET_BG_TEXTURE, leftPaneX, leftPaneY,
+						leftPaneW, FULLSCREEN_SQUAD_HEADER_H, 0, 0, 16, 16, 2, 16, 16);
+				renderSquadGrid(g, mouseX, mouseY);
+				int count = selectedTeamSlots().size();
+				Component teamInfo = Component.literal(count + "/" + teamCapacity);
+				int infoX = leftPaneX + 33 - font().width(teamInfo) / 2;
+				RenderHelper.drawString(g, font(), teamInfo, infoX, leftPaneY + 80, 0xFFFFFF);
+			}
 		} else {
-			renderSquadGrid(g, mouseX, mouseY);
+			g.blit(TEXTURE, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight);
+			if (!squadMode) {
+				withBlend(() -> g.blit(PET_PREVIEW_BACKGROUND,
+						this.leftPos + PET_PREVIEW_BACKGROUND_X,
+						this.topPos + PET_PREVIEW_BACKGROUND_Y,
+						0, 0,
+						PET_PREVIEW_BACKGROUND_SIZE, PET_PREVIEW_BACKGROUND_SIZE,
+						PET_PREVIEW_BACKGROUND_SIZE, PET_PREVIEW_BACKGROUND_SIZE));
+			} else {
+				renderSquadGrid(g, mouseX, mouseY);
+			}
 		}
+
 		if (summonToPlayerButton != null) {
 			summonToPlayerButton.visible = hasSelection() && !squadMode && !isSelectedRecycledGolemInSpace();
 		}
+		if (fullscreenButton != null) {
+			fullscreenButton.visible = fullscreenMode || isDetailsSidebarOpen();
+		}
+
+		List<PetEntry> entriesToRender = new ArrayList<>();
 		PetEntry selectedEntry = null;
 		renderDropdowns.clear();
+		boolean deferTeamSelector = fullscreenMode && squadMode
+				&& teamSelectorButton != null && teamSelectorButton.visible && teamSelectorButton.isExpanded();
 		for (GuiEventListener listener : this.children()) {
 			if (listener instanceof CompactDropdown<?>) {
 				renderDropdowns.add((Renderable) listener);
-			} else if (listener instanceof PetEntry entry && entry.isSelected()) {
-				selectedEntry = entry;
+			} else if (listener instanceof PetEntry entry) {
+				if (entry.isSelected()) selectedEntry = entry;
+				else entriesToRender.add(entry);
 			} else if (listener instanceof DeleteButton) {
 				// 在下方实体预览之上渲染，这样大型模型不会盖住 X。
+			} else if (!fullscreenMode && listener == fullscreenButton) {
+				// 紧凑模式下在村民侧边栏之后渲染，防止被覆盖。
+			} else if (deferTeamSelector && listener == teamSelectorButton) {
+				// 全屏队伍模式下展开的队伍选择器画在最顶层，防止被 3x3 槽位或详情框遮挡。
 			} else if (topTabWidgets.contains(listener)) {
 				// 顶部标签页放在侧边栏之后的更高深度渲染，覆盖组合面板上边界。
 			} else if (listener instanceof Renderable renderable) {
 				renderable.render(g, mouseX, mouseY, partialTick);
 			}
 		}
-		if (selectedEntry != null) selectedEntry.render(g, mouseX, mouseY, partialTick);
+
+		// 严格裁剪右侧宠物网格，防止滚动时 3D 实体或文字穿出边框。
+		if (!entriesToRender.isEmpty() || selectedEntry != null) {
+			final PetEntry sel = selectedEntry;
+			g.flush();
+			withScissor(g, gridClipLeft(), gridClipTop(), gridClipRight(), gridClipBottom(), () -> {
+				for (PetEntry entry : entriesToRender) {
+					entry.render(g, mouseX, mouseY, partialTick);
+				}
+				if (sel != null) sel.render(g, mouseX, mouseY, partialTick);
+				g.flush();
+			});
+		}
 
 		if (sortNeeded && !net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
 			sortNeeded = false;
@@ -1263,27 +1655,46 @@ public class TrulyScreen extends Screen {
 
 		renderScrollBar(g);
 
-		if (hasSelection() && !squadMode) {
-			renderPetPreview(g);
-			renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> {
-				renderHealthBar(g);
-				renderPetInfo(g);
-				renderPetLocation(g, mouseX, mouseY);
-			});
-		} else {
+		if (fullscreenMode) {
 			resetLocationInteractionState();
 			tpDimKey = null;
-		}
-		if (isDetailsSidebarOpen()) {
+			if (hasSelection() && !squadMode) {
+				withScissor(g, previewBoxX + 1, previewBoxY + 1,
+						previewBoxX + previewBoxW - 1, previewBoxY + previewBoxH - 1,
+						() -> renderPetPreview(g));
+				renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> renderHealthBar(g));
+			}
 			UUID selUuid = getSelectedUuid();
 			LivingEntity preview = selUuid != null ? getPreviewEntity(selUuid) : null;
-			renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> detailsSidebar.render(
-					g, font(), minecraft, this.leftPos, this.topPos, this.imageHeight,
+			renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> detailsSidebar.renderEmbedded(
+					g, font(), minecraft, this,
+					detailsBoxX, detailsBoxY, detailsBoxW, detailsBoxH,
 					mouseX, mouseY, selUuid, getSelectedNbt(), preview));
+		} else {
+			if (hasSelection() && !squadMode) {
+				renderPetPreview(g);
+				renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> {
+					renderHealthBar(g);
+					renderPetInfo(g);
+					renderPetLocation(g, mouseX, mouseY);
+				});
+			} else {
+				resetLocationInteractionState();
+				tpDimKey = null;
+			}
+			if (isDetailsSidebarOpen()) {
+				UUID selUuid = getSelectedUuid();
+				LivingEntity preview = selUuid != null ? getPreviewEntity(selUuid) : null;
+				renderAtDepth(g, PET_INFO_OVERLAY_Z, () -> detailsSidebar.render(
+						g, font(), minecraft, this.leftPos, this.topPos, this.imageHeight,
+						mouseX, mouseY, selUuid, getSelectedNbt(), preview, nbtCacheRevision));
+			}
 		}
+
 		boolean renderTopTabs = !topTabWidgets.isEmpty();
 		boolean renderDelete = deleteButton != null && deleteButton.visible;
-		if (renderTopTabs || renderDelete) {
+		boolean renderCompactFullscreen = !fullscreenMode && fullscreenButton != null && fullscreenButton.visible;
+		if (renderTopTabs || renderDelete || renderCompactFullscreen) {
 			renderAtDepth(g, PET_INFO_OVERLAY_Z + 1, () -> {
 				if (renderTopTabs) {
 					for (Renderable tabWidget : topTabWidgets) {
@@ -1293,14 +1704,20 @@ public class TrulyScreen extends Screen {
 				if (renderDelete) {
 					deleteButton.render(g, mouseX, mouseY, partialTick);
 				}
+				if (renderCompactFullscreen) {
+					fullscreenButton.render(g, mouseX, mouseY, partialTick);
+				}
 			});
 		}
 
-		// 保持展开的下拉框位于宠物条目和宠物列表滚动条之上。
-		if (!renderDropdowns.isEmpty()) {
+		// 保持展开的下拉框/队伍选择器位于宠物条目、详情栏和滚动条之上。
+		if (!renderDropdowns.isEmpty() || deferTeamSelector) {
 			renderAtDepth(g, LIST_DROPDOWN_OVERLAY_Z, () -> {
 				for (Renderable dropdown : renderDropdowns) {
 					dropdown.render(g, mouseX, mouseY, partialTick);
+				}
+				if (deferTeamSelector) {
+					teamSelectorButton.render(g, mouseX, mouseY, partialTick);
 				}
 			});
 		}
@@ -1312,16 +1729,22 @@ public class TrulyScreen extends Screen {
 		for (TabWidget widget : tooltipWidgets) {
 			widget.renderTooltip(g, mouseX, mouseY);
 		}
-		if (squadDragging && squadDragUuid != null) {
-			LivingEntity dragged = getPreviewEntity(squadDragUuid);
-			if (dragged != null) {
-				renderMiniPet(g, mouseX, mouseY + 8,
-						BASE_SCALE * SQUAD_PET_SCALE_RATIO, dragged);
+		if (squadDragging) {
+			if (squadDragAreaRecall) {
+				renderAtDepth(g, LIST_DROPDOWN_OVERLAY_Z + 1, () -> withBlend(() -> g.blit(
+						ABSORPTION_BOTTLE_ICON, mouseX - 8, mouseY - 8, 0, 0, 16, 16, 16, 16)));
+			} else if (squadDragUuid != null) {
+				LivingEntity dragged = getPreviewEntity(squadDragUuid);
+				if (dragged != null) {
+					renderMiniPet(g, mouseX, mouseY + 8,
+							BASE_SCALE * SQUAD_PET_SCALE_RATIO, dragged);
+				}
 			}
 		}
 		renderEmptySlotTooltip(g, mouseX, mouseY);
 		renderOccupiedSlotTooltip(g, mouseX, mouseY);
-		if (isDetailsSidebarOpen() && !squadDragging) {
+		renderAreaRecallSlotTooltip(g, mouseX, mouseY);
+		if ((fullscreenMode || isDetailsSidebarOpen()) && !squadDragging) {
 			detailsSidebar.renderTooltip(g, font(), mouseX, mouseY);
 		}
 	}
@@ -1340,8 +1763,9 @@ public class TrulyScreen extends Screen {
 	/** 空编队槽位的悬停悬浮提示：添加提示，或红色的队伍已满警告。 */
 	private void renderEmptySlotTooltip(GuiGraphics g, int mouseX, int mouseY) {
 		Map<Integer, UUID> members = selectedTeamSlots();
+		int areaRecallSlot = selectedTeamVisibleAreaRecallSlot();
 		int slot = squadMode ? squadSlotAt(mouseX, mouseY) : -1;
-		boolean empty = slot >= 0 && (members == null || !members.containsKey(slot));
+		boolean empty = slot >= 0 && slot != areaRecallSlot && (members == null || !members.containsKey(slot));
 		Integer hovered = empty ? slot : null;
 		if (!emptySlotHoverDelay.isReady(hovered)) return;
 
@@ -1355,6 +1779,19 @@ public class TrulyScreen extends Screen {
 			lines.add(Component.translatable("trulybestfriends.squad.slot_hint_drag").getVisualOrderText());
 			g.renderTooltip(font, lines, mouseX, mouseY);
 		}
+	}
+
+	/** 群体收回槽位的延迟悬停提示。 */
+	private void renderAreaRecallSlotTooltip(GuiGraphics g, int mouseX, int mouseY) {
+		if (!squadMode || squadDragging) return;
+		int areaRecallSlot = selectedTeamVisibleAreaRecallSlot();
+		int slot = areaRecallSlot > 0 ? squadSlotAt(mouseX, mouseY) : -1;
+		Integer hovered = slot == areaRecallSlot ? slot : null;
+		if (!areaRecallSlotHoverDelay.isReady(hovered)) return;
+		g.renderComponentTooltip(font, List.of(
+				Component.translatable("trulybestfriends.squad.area_recall_slot"),
+				Component.translatable("trulybestfriends.squad.area_recall_hint").withStyle(ChatFormatting.GRAY)
+		), mouseX, mouseY);
 	}
 
 	/** 存在宠物的队伍槽位悬停提示：ModularGolems 傀儡展示物品形态提示框，其余生物展示类 Jade 样式的名称、血量与来源模组。 */
@@ -1412,11 +1849,12 @@ public class TrulyScreen extends Screen {
 	}
 
 	private void renderSquadGrid(GuiGraphics g, int mouseX, int mouseY) {
-		int gridX = this.leftPos + SQUAD_GRID_X;
-		int gridY = this.topPos + SQUAD_GRID_Y;
+		int gridX = squadGridX();
+		int gridY = squadGridY();
 		Map<Integer, UUID> members = selectedTeamSlots();
 		boolean teamFull = members != null && members.size() >= teamCapacity;
 		boolean showPlus = hasSelection() && members != null;
+		int areaRecallSlot = selectedTeamVisibleAreaRecallSlot();
 		int hoveredSlot = squadSlotAt(mouseX, mouseY);
 		for (int cell = 0; cell < SQUAD_CELL_SLOTS.length; cell++) {
 			if (SQUAD_CELL_SLOTS[cell] < 0) continue;
@@ -1432,7 +1870,11 @@ public class TrulyScreen extends Screen {
 			if (members != null) {
 				UUID uuid = members.get(SQUAD_CELL_SLOTS[cell]);
 				if (uuid == null) {
-					if (teamFull) {
+					if (SQUAD_CELL_SLOTS[cell] == areaRecallSlot) {
+						final int bx = x + (SQUAD_GRID_SLOT_SIZE - 16) / 2;
+						final int by = y + (SQUAD_GRID_SLOT_SIZE - 16) / 2;
+						withBlend(() -> g.blit(ABSORPTION_BOTTLE_ICON, bx, by, 0, 0, 16, 16, 16, 16));
+					} else if (teamFull) {
 						g.blit(PLACEHOLDER,
 								x + 1, y + 1,
 								16, 16,
@@ -1467,8 +1909,8 @@ public class TrulyScreen extends Screen {
 	}
 
 	private void renderScrollBar(GuiGraphics g) {
-		renderVillagerScrollbar(g, this.leftPos + SCROLLBAR_OFFSET_X, this.topPos + LIST_PANEL_OFFSET_Y,
-				LIST_PANEL_HEIGHT, scrollOffset, petUuids.size() > MAX_VISIBLE ? Math.max(1, getMaxScrollOffset()) : 0);
+		renderVillagerScrollbar(g, scrollbarX(), scrollbarY(), scrollbarH(),
+				scrollOffset, petUuids.size() > maxVisible ? Math.max(1, getMaxScrollOffset()) : 0);
 	}
 
 	private void renderPetPreview(GuiGraphics g) {
@@ -1480,8 +1922,8 @@ public class TrulyScreen extends Screen {
 		LivingEntity entity = getPreviewEntity(uuid);
 		if (entity == null) return;
 
-		int ex = this.leftPos + ENTITY_PREVIEW_OFFSET_X;
-		int ey = this.topPos + ENTITY_PREVIEW_OFFSET_Y;
+		int ex = fullscreenMode ? previewBoxX + previewBoxW / 2 : this.leftPos + ENTITY_PREVIEW_OFFSET_X;
+		int ey = fullscreenMode ? previewBoxY + previewBoxH - 12 : this.topPos + ENTITY_PREVIEW_OFFSET_Y;
 
 		// 对于多部件 / 已缩放实体（IaF 龙、末影龙……）
 		// 其模型动画由 yBodyRot 驱动，需要完整转一圈
@@ -1526,15 +1968,15 @@ public class TrulyScreen extends Screen {
 		float currentHealth = PetIOUtil.healthFrom(nbt);
 		float healthRatio = PetIOUtil.healthRatioFrom(nbt);
 
-		int hx = this.leftPos + HEART_X;
-		int hy = this.topPos + HEART_Y;
+		int hx = fullscreenMode ? healthBarX : this.leftPos + HEART_X;
+		int hy = fullscreenMode ? healthBarY : this.topPos + HEART_Y;
+		int midW = fullscreenMode ? healthBarMiddleW : BAR_MIDDLE_WIDTH;
 
 		g.blit(ICONS_TEXTURE, hx, hy, 16, 0, 9, 9, 256, 256);
 		if (currentHealth > 0) g.blit(ICONS_TEXTURE, hx, hy, 52, 0, 9, 9, 256, 256);
 
 		int bx = hx + 11;
 		int by = hy + 2;
-		int midW = BAR_MIDDLE_WIDTH;
 		int srcW = 172;
 		int total = 5 + midW + 5;
 
@@ -1760,7 +2202,7 @@ public class TrulyScreen extends Screen {
 		return hovered;
 	}
 
-	private boolean hasXaeroWorldCached(String dimKey) {
+	boolean hasXaeroWorldCached(String dimKey) {
 		long now = System.currentTimeMillis();
 		if (!dimKey.equals(cachedXaeroDimKey) || (now - cachedXaeroCheckMs) >= 1000L) {
 			cachedXaeroDimKey = dimKey;
@@ -1768,6 +2210,35 @@ public class TrulyScreen extends Screen {
 			cachedXaeroHasWorld = XaeroWaypointCompat.hasWorldForDimension(dimKey);
 		}
 		return cachedXaeroHasWorld;
+	}
+
+	void unbindSelectedBoundPet() {
+		UUID selected = getSelectedUuid();
+		if (selected == null) return;
+		unbindBoundHovered = false;
+		boundRecalledHovered = false;
+		clearOptimisticBoundRecalled(selected, false);
+		trulybestfriends.CHANNEL.sendToServer(new UnbindRecalledGroupPacket(selected));
+	}
+
+	void convertSelectedGolemToItem() {
+		UUID selected = getSelectedUuid();
+		if (selected == null) return;
+		convertToItemHovered = false;
+		clearOptimisticBoundRecalled(selected, false);
+		trulybestfriends.CHANNEL.sendToServer(new ConvertRecalledGolemToItemPacket(selected));
+	}
+
+	void teleportToSelectedPet(String dimKey, int x, int y, int z) {
+		trulybestfriends.CHANNEL.sendToServer(new TeleportToPetPacket(dimKey, x, y, z));
+	}
+
+	void createPetWaypointFor(String dimKey, int x, int y, int z) {
+		tpDimKey = dimKey;
+		tpX = x;
+		tpY = y;
+		tpZ = z;
+		createPetWaypoint();
 	}
 
 	private void drawClippedScrollingString(GuiGraphics g, Component text,
@@ -1793,8 +2264,11 @@ public class TrulyScreen extends Screen {
 		if (speciesFilterButton != null && speciesFilterButton.mouseScrolled(mouseX, mouseY, delta)) {
 			return true;
 		}
-		if (isDetailsSidebarOpen()
-				&& detailsSidebar.mouseScrolled(mouseX, mouseY, delta, this.leftPos, this.topPos)) {
+		if (gridColsButton != null && gridColsButton.handleScroll(mouseX, mouseY, delta)) {
+			return true;
+		}
+		if ((fullscreenMode || isDetailsSidebarOpen())
+				&& detailsSidebar.mouseScrolled(mouseX, mouseY, delta)) {
 			return true;
 		}
 		if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
@@ -1812,9 +2286,9 @@ public class TrulyScreen extends Screen {
 			currentScale = Mth.clamp(currentScale * factor, referenceScale * 0.5f, referenceScale * 2.0f);
 			return true;
 		}
-		if (petUuids.size() > MAX_VISIBLE && isOverList(mouseX, mouseY)) {
-			if (delta > 0) scrollOffset = Math.max(0, scrollOffset - COLUMNS);
-			else { scrollOffset += COLUMNS; snapScrollOffset(); }
+		if (petUuids.size() > maxVisible && isOverList(mouseX, mouseY)) {
+			if (delta > 0) scrollOffset = Math.max(0, scrollOffset - gridColumns);
+			else { scrollOffset += gridColumns; snapScrollOffset(); }
 			rebuildPetWidgets();
 			return true;
 		}
@@ -1842,11 +2316,14 @@ public class TrulyScreen extends Screen {
 			teamSelectorButton.collapse();
 		}
 		if (speciesFilterButton != null && speciesFilterButton.mouseClicked(mx, my, button)) {
-			// 两个下拉框互斥展开，避免同时弹出两个列表。
-			if (sortModeDropdown != null) sortModeDropdown.collapse();
+			// 下拉框互斥展开，避免同时弹出多个列表。
+			collapseToolbarDropdowns(speciesFilterButton);
 			return true;
 		}
-		if (sortModeDropdown != null && sortModeDropdown.mouseClicked(mx, my, button)) return true;
+		if (sortModeDropdown != null && sortModeDropdown.mouseClicked(mx, my, button)) {
+			collapseToolbarDropdowns(sortModeDropdown);
+			return true;
+		}
 		if (button == 0 && squadMode) {
 			int slot = squadSlotAt(mx, my);
 			if (slot >= 0) {
@@ -1855,11 +2332,16 @@ public class TrulyScreen extends Screen {
 					startSquadDrag(true, true, member, slot, mx, my);
 					return true;
 				}
+				if (slot == selectedTeamVisibleAreaRecallSlot()) {
+					startSquadAreaRecallDrag(slot, mx, my);
+					return true;
+				}
 				Map<Integer, UUID> slots = selectedTeamSlots();
 				if (hasSelection() && slots != null && slots.size() < teamCapacity) {
 					UUID uuid = getSelectedUuid();
 					if (uuid != null) {
 						assignSquadMemberLocally(selectedTeamColor(), slot, uuid);
+						refreshAreaRecallSlotLocally(selectedTeamColor());
 						trulybestfriends.CHANNEL.sendToServer(
 								SetTeamMemberPacket.assign(selectedTeamIndex, slot, uuid));
 						return true;
@@ -1871,12 +2353,13 @@ public class TrulyScreen extends Screen {
 				startSquadDrag(false, false, entry.petUuid(), -1, mx, my);
 			}
 		}
-		if (button == 0 && hasSelection() && isOverEntityPreview(mx, my)) {
+		if (button == 0 && hasSelection() && isOverEntityPreview(mx, my)
+				&& !(deleteButton != null && deleteButton.visible && deleteButton.isMouseOver(mx, my))) {
 			isDraggingEntity = true;
 			return true;
 		}
-		if (button == 0 && petUuids.size() > MAX_VISIBLE && clickScrollbar(mx, my)) return true;
-		if (isDetailsSidebarOpen() && detailsSidebar.mouseClicked(mx, my, button, this.leftPos, this.topPos)) {
+		if (button == 0 && petUuids.size() > maxVisible && clickScrollbar(mx, my)) return true;
+		if ((fullscreenMode || isDetailsSidebarOpen()) && detailsSidebar.mouseClicked(mx, my, button)) {
 			return true;
 		}
 		if (button == 0 && unbindBoundHovered) {
@@ -1928,7 +2411,7 @@ public class TrulyScreen extends Screen {
 			dragScrollbar(my);
 			return true;
 		}
-		if (isDetailsSidebarOpen() && detailsSidebar.mouseDragged(my, this.topPos)) return true;
+		if ((fullscreenMode || isDetailsSidebarOpen()) && detailsSidebar.mouseDragged(my)) return true;
 		if (isDraggingEntity) {
 			float sens = -Mth.clamp(BASE_DRAG_SENSITIVITY * ((float) REFERENCE_WINDOW_WIDTH / this.minecraft.getWindow().getWidth()), 0.25f, 0.5f);
 			rotX += (float) dx * sens;
@@ -1965,6 +2448,10 @@ public class TrulyScreen extends Screen {
 
 	private boolean isOverEntityPreview(double mx, double my) {
 		if (squadMode) return false;
+		if (fullscreenMode) {
+			return mx >= previewBoxX && mx < previewBoxX + previewBoxW
+					&& my >= previewBoxY && my < previewBoxY + previewBoxH;
+		}
 		int ex = this.leftPos + ENTITY_PREVIEW_OFFSET_X;
 		int ey = this.topPos + ENTITY_PREVIEW_OFFSET_Y;
 		int s = 50;
@@ -1972,15 +2459,14 @@ public class TrulyScreen extends Screen {
 	}
 
 	private boolean isOverList(double mx, double my) {
-		int lx = this.leftPos + LIST_PANEL_OFFSET_X;
-		int ly = this.topPos + LIST_PANEL_OFFSET_Y;
-		return mx >= lx && mx <= lx + LIST_PANEL_WIDTH && my >= ly && my <= ly + LIST_PANEL_HEIGHT;
+		return mx >= gridClipLeft() && mx < gridClipRight()
+				&& my >= gridClipTop() && my < gridClipBottom();
 	}
 
 	private boolean clickScrollbar(double mx, double my) {
-		int barX = this.leftPos + SCROLLBAR_OFFSET_X;
-		int barY = this.topPos + LIST_PANEL_OFFSET_Y;
-		int barH = LIST_PANEL_HEIGHT;
+		int barX = scrollbarX();
+		int barY = scrollbarY();
+		int barH = scrollbarH();
 		if (mx < barX || mx >= barX + SCROLLBAR_WIDTH || my < barY || my >= barY + barH) return false;
 
 		int thumbY = villagerThumbY(barY, barH, scrollOffset, Math.max(1, getMaxScrollOffset()));
@@ -1989,15 +2475,15 @@ public class TrulyScreen extends Screen {
 			isDraggingScrollbar = true;
 			return true;
 		}
-		if (my < thumbY) scrollOffset = Math.max(0, scrollOffset - MAX_VISIBLE);
-		else scrollOffset += MAX_VISIBLE;
+		if (my < thumbY) scrollOffset = Math.max(0, scrollOffset - maxVisible);
+		else scrollOffset += maxVisible;
 		snapScrollOffset();
 		rebuildPetWidgets();
 		return true;
 	}
 
 	private void dragScrollbar(double my) {
-		float progress = villagerDragProgress(my, this.topPos + LIST_PANEL_OFFSET_Y, LIST_PANEL_HEIGHT);
+		float progress = villagerDragProgress(my, scrollbarY(), scrollbarH());
 		scrollOffset = Math.round(progress * getMaxScrollOffset());
 		snapScrollOffset();
 		rebuildPetWidgets();

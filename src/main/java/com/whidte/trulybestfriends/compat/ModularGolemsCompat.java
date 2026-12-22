@@ -111,7 +111,8 @@ public final class ModularGolemsCompat {
                 return;
             initialized = true;
             try {
-                if (!CompatReflect.isModLoaded(MOD_ID)) return;
+                if (!CompatReflect.isModLoaded(MOD_ID))
+                    return;
                 abstractGolemClass = Class.forName(MG + "content.entity.common.AbstractGolemEntity");
                 golemHolderClass = Class.forName(MG + "content.item.golem.GolemHolder");
             } catch (Throwable e) {
@@ -126,9 +127,11 @@ public final class ModularGolemsCompat {
             simpleFlagModifierClass = optCls("content.modifier.base.SimpleFlagModifier");
 
             getGuardPosMethod = CompatReflect.optMethod(abstractGolemClass, "getGuardPos");
-            canWandModifyMethod = CompatReflect.optMethodAny(abstractGolemClass, new Class<?>[]{Player.class}, "canWandModify", "canModify");
+            canWandModifyMethod = CompatReflect.optMethodAny(abstractGolemClass, new Class<?>[] { Player.class },
+                    "canWandModify", "canModify");
             checkRideMethod = CompatReflect.optMethod(abstractGolemClass, "checkRide", LivingEntity.class);
-            hasGolemSaddleMethod = CompatReflect.optMethodAny(metalGolemClass, new Class<?>[0], "hasGolemSaddle", "hasShoulderSaddle");
+            hasGolemSaddleMethod = CompatReflect.optMethodAny(metalGolemClass, new Class<?>[0], "hasGolemSaddle",
+                    "hasShoulderSaddle");
             getAsStackMethod = CompatReflect.optMethod(abstractGolemClass, "getAsStack");
             recordedPositionField = CompatReflect.optDeclaredField(abstractGolemClass, "recordedPosition");
             recordedGuardPosField = CompatReflect.optDeclaredField(abstractGolemClass, "recordedGuardPos");
@@ -152,7 +155,8 @@ public final class ModularGolemsCompat {
 
             holderSetEntityMethod = CompatReflect.optMethod(golemHolderClass, "setEntity", abstractGolemClass);
             holderGetHealthMethod = CompatReflect.optMethod(golemHolderClass, "getHealth", ItemStack.class);
-            holderSetHealthMethod = CompatReflect.optMethod(golemHolderClass, "setHealth", ItemStack.class, float.class);
+            holderSetHealthMethod = CompatReflect.optMethod(golemHolderClass, "setHealth", ItemStack.class,
+                    float.class);
             holderSummonMethod = CompatReflect.optMethod(
                     golemHolderClass, "summon", ItemStack.class, Level.class, Vec3.class, Player.class, Consumer.class);
             try {
@@ -166,7 +170,8 @@ public final class ModularGolemsCompat {
             configCardGetStackFilterMethod = CompatReflect.optMethod(configCardClass, "getStackFilter", Player.class);
 
             Class<?> transportClass = optCls("content.item.wand.GolemTransportHandler");
-            transportSummonFromPlayerMethod = CompatReflect.optMethod(transportClass, "summonGolemFromPlayer", ServerPlayer.class, Predicate.class);
+            transportSummonFromPlayerMethod = CompatReflect.optMethod(transportClass, "summonGolemFromPlayer",
+                    ServerPlayer.class, Predicate.class);
             transportAddGolemToPlayerMethod = CompatReflect.findMethodByArity(transportClass, "addGolemToPlayer", 3);
 
             loaded = true;
@@ -444,8 +449,8 @@ public final class ModularGolemsCompat {
         Path ownerDir = PetIOUtil.getOwnerDir(player);
         Map<UUID, Integer> teamSlotOrder = readSelectedTeamOrder(ownerDir);
         List<SummonCandidate> candidates = new ArrayList<>();
-        forEachActiveRecalledGolem(player, (petUuid, file, nbt) ->
-                candidates.add(new SummonCandidate(petUuid, file, nbt,
+        forEachActiveRecalledGolem(player,
+                (petUuid, file, nbt) -> candidates.add(new SummonCandidate(petUuid, file, nbt,
                         teamSlotOrder.getOrDefault(petUuid, Integer.MAX_VALUE),
                         PetIOUtil.priorityFrom(nbt), PetIOUtil.registeredAtFrom(nbt))));
         candidates.sort(Comparator.comparingInt((SummonCandidate c) -> c.teamSlot)
@@ -462,14 +467,16 @@ public final class ModularGolemsCompat {
 
     private static void forEachActiveRecalledGolem(ServerPlayer player, RecalledGolemVisitor visitor) {
         File[] files = listPetFiles(PetIOUtil.getOwnerDir(player));
-        if (files == null || files.length == 0) return;
+        if (files == null || files.length == 0)
+            return;
         ServerLevel level = player.serverLevel();
         for (File file : files) {
             UUID petUuid = parseUuid(file);
             if (!isBoundForCompat(level, petUuid))
                 continue;
             CompoundTag nbt = readNbtQuiet(file);
-            if (nbt != null && isActiveRecalledGolem(nbt)) visitor.visit(petUuid, file, nbt);
+            if (nbt != null && isActiveRecalledGolem(nbt))
+                visitor.visit(petUuid, file, nbt);
         }
     }
 
@@ -618,19 +625,23 @@ public final class ModularGolemsCompat {
 
     /** 将指定玩家收容傀儡的节流回血快照立即落盘。 */
     public static void flushDirtyRegen(@Nullable UUID ownerUuid, @Nullable ServerLevel level) {
-        if (ownerUuid != null && level != null) flushDirtyRegenMatching(ownerUuid, level, "flush regen");
+        if (ownerUuid != null && level != null)
+            flushDirtyRegenMatching(ownerUuid, level, "flush regen");
     }
 
     /** 服务端停止时将全部收容傀儡的节流回血快照立即落盘。 */
     public static void flushAllDirtyRegen(@Nullable MinecraftServer server) {
-        if (server != null) flushDirtyRegenMatching(null, server.overworld(), "flush regen on stop");
+        if (server != null)
+            flushDirtyRegenMatching(null, server.overworld(), "flush regen on stop");
     }
 
     private static void flushDirtyRegenMatching(@Nullable UUID ownerFilter, ServerLevel level, String reason) {
-        if (DIRTY_REGEN_SNAPSHOTS.isEmpty()) return;
+        if (DIRTY_REGEN_SNAPSHOTS.isEmpty())
+            return;
         for (Map.Entry<UUID, DirtyRegenEntry> entry : DIRTY_REGEN_SNAPSHOTS.entrySet()) {
             DirtyRegenEntry dirty = entry.getValue();
-            if (ownerFilter != null && !ownerFilter.equals(dirty.ownerUuid())) continue;
+            if (ownerFilter != null && !ownerFilter.equals(dirty.ownerUuid()))
+                continue;
             if (DIRTY_REGEN_SNAPSHOTS.remove(entry.getKey(), dirty)) {
                 writePetState(dirty.file(), dirty.nbt(), level, entry.getKey(), reason);
             }

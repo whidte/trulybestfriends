@@ -1,5 +1,7 @@
 package com.whidte.trulybestfriends.network;
 
+import com.whidte.trulybestfriends.Config;
+
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -112,7 +114,82 @@ public final class PetTeamDataTest {
         require(crowded.getCompound("Teams").getCompound("white")
                 .getList("Members", Tag.TAG_COMPOUND).size() == 6, "team member count cap not enforced");
 
+        testAreaRecallSlotRules();
+
         System.out.println("PetTeamDataTest: passed");
+    }
+
+    private static void testAreaRecallSlotRules() throws Exception {
+        require(PetTeamData.resolveAreaRecallSlot(0, Set.of()) == 8,
+                "default area recall slot should be 8");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(8)) == 1,
+                "fallback after 8 should be 1");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(8, 1, 2)) == 3,
+                "fallback should follow 8 -> 1 -> 2 -> 3");
+        require(PetTeamData.resolveAreaRecallSlot(5, Set.of(1, 2, 3, 4, 6, 7, 8)) == 5,
+                "valid unoccupied preferred slot should be kept");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(1, 2, 3, 4, 5, 6, 7, 8)) == 0,
+                "full 8-pet team should have no area recall slot");
+
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 6, 6) == 8,
+                "6/6 team should display area recall in squad UI");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 7, 7) == 8,
+                "7/7 team should still display area recall in squad UI");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 7, 8) == 0,
+                "7/8 team should hide area recall in squad UI so 8th pet can be added");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 8, 8) == 0,
+                "8/8 team should hide area recall in squad UI");
+
+        Path ownerDir = Files.createTempDirectory("tbf-team-arearecall-");
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        int previousMaxPending = Config.maxPendingSummons;
+        Config.maxPendingSummons = 6;
+        try {
+            NbtFileIO.writeCompressed(new CompoundTag(), ownerDir.resolve(p1 + ".nbt").toFile());
+            NbtFileIO.writeCompressed(new CompoundTag(), ownerDir.resolve(p2 + ".nbt").toFile());
+
+            CompoundTag fresh = PetTeamData.teamData(ownerDir);
+            require(fresh.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "fresh team should default to slot 8");
+
+            // 移动群体收回图标到空格 5
+            CompoundTag moved = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(moved.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 5, "moving area recall to empty slot failed");
+
+            // 放宠物 p1 到槽位 5 -> 挤走群体收回，按顺位回到 8
+            CompoundTag pushed = PetTeamData.setMember(ownerDir, "white", 5, p1);
+            require(pushed.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "assigning pet onto area recall should push it");
+
+            // 拖动群体收回(8) 到宠物(5) -> 互换
+            CompoundTag swapped1 = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(swapped1.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 5, "swapping area recall onto pet failed");
+            require(swapped1.getCompound("Teams").getCompound("white")
+                    .getList("Members", Tag.TAG_COMPOUND).getCompound(0).getInt("Slot") == 8,
+                    "pet should move to area recall's previous slot");
+
+            // 拖动宠物(8) 到群体收回(5) -> 互换回来
+            CompoundTag swapped2 = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(swapped2.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "swapping pet onto area recall failed");
+            require(swapped2.getCompound("Teams").getCompound("white")
+                    .getList("Members", Tag.TAG_COMPOUND).getCompound(0).getInt("Slot") == 5,
+                    "pet should return to slot 5");
+
+            // 放置 p2 到 8 -> 挤走到 1
+            CompoundTag pushed2 = PetTeamData.setMember(ownerDir, "white", 8, p2);
+            require(pushed2.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 1, "pushing from 8 should fall back to 1");
+        } finally {
+            Config.maxPendingSummons = previousMaxPending;
+            try (var files = Files.list(ownerDir)) {
+                for (Path path : files.toList()) Files.deleteIfExists(path);
+            }
+            Files.deleteIfExists(ownerDir);
+        }
     }
 
     /**

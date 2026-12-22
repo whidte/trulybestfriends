@@ -135,6 +135,7 @@ class ActionButton extends TabWidget {
 			} else {
 				nbt.putBoolean("Recalled", true);
 			}
+			screen.markNbtCacheMutated();
 		}
 	}
 

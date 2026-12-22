@@ -18,6 +18,7 @@ public final class SummonWheelData {
     private static Map<UUID, CompoundTag> pendingFullList;
     private static CompoundTag teamData = new CompoundTag();
     private static final Map<String, Map<Integer, UUID>> CACHED_TEAM_SLOTS = new LinkedHashMap<>();
+    private static final Map<String, Integer> CACHED_AREA_RECALL_SLOTS = new LinkedHashMap<>();
 
     private SummonWheelData() {}
 
@@ -53,6 +54,23 @@ public final class SummonWheelData {
         teamData = packet.teamData().copy();
         CACHED_TEAM_SLOTS.clear();
         CACHED_TEAM_SLOTS.putAll(parseTeamSlots(teamData));
+        CACHED_AREA_RECALL_SLOTS.clear();
+        CACHED_AREA_RECALL_SLOTS.putAll(parseAreaRecallSlots(teamData, CACHED_TEAM_SLOTS));
+    }
+
+    static Map<String, Integer> parseAreaRecallSlots(CompoundTag data, Map<String, Map<Integer, UUID>> parsedMembers) {
+        Map<String, Integer> rebuilt = new LinkedHashMap<>();
+        CompoundTag teams = data.contains("Teams", Tag.TAG_COMPOUND)
+                ? data.getCompound("Teams") : new CompoundTag();
+        for (String color : PetTeamData.TEAM_COLORS) {
+            CompoundTag teamTag = teams.getCompound(color);
+            int raw = teamTag.contains(PetTeamData.AREA_RECALL_SLOT_TAG, Tag.TAG_INT)
+                    ? teamTag.getInt(PetTeamData.AREA_RECALL_SLOT_TAG)
+                    : PetTeamData.DEFAULT_AREA_RECALL_SLOT;
+            Map<Integer, UUID> members = parsedMembers.getOrDefault(color, Map.of());
+            rebuilt.put(color, PetTeamData.resolveAreaRecallSlot(raw, members.keySet()));
+        }
+        return rebuilt;
     }
 
     static Map<String, Map<Integer, UUID>> parseTeamSlots(CompoundTag data) {
@@ -77,6 +95,7 @@ public final class SummonWheelData {
         pendingFullList = null;
         teamData = new CompoundTag();
         CACHED_TEAM_SLOTS.clear();
+        CACHED_AREA_RECALL_SLOTS.clear();
     }
 
     static CompoundTag petNbt(UUID uuid) {
@@ -108,6 +127,16 @@ public final class SummonWheelData {
     static Map<Integer, UUID> teamSlots(String color) {
         Map<Integer, UUID> cached = CACHED_TEAM_SLOTS.get(color);
         return cached != null ? cached : Map.of();
+    }
+
+    static int selectedTeamAreaRecallSlot() {
+        return teamAreaRecallSlot(selectedTeamColor());
+    }
+
+    static int teamAreaRecallSlot(String color) {
+        Map<Integer, UUID> members = teamSlots(color);
+        int raw = CACHED_AREA_RECALL_SLOTS.getOrDefault(color, PetTeamData.DEFAULT_AREA_RECALL_SLOT);
+        return PetTeamData.resolveAreaRecallSlot(raw, members.keySet());
     }
 
     /** 将持久化的上次召唤（队伍颜色 + 槽位）解析为宠物 UUID，否则返回 null。 */

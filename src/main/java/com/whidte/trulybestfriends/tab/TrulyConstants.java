@@ -18,6 +18,24 @@ final class TrulyConstants {
 	private TrulyConstants() {}
 
 	// --- 布局 ---
+	/** 紧凑模式主面板默认尺寸。 */
+	static final int COMPACT_WIDTH = 176;
+	static final int COMPACT_HEIGHT = 166;
+	/** 全屏模式自适应主面板与屏幕边缘的安全边距（顶部额外为 L2Tabs 留出空间）。 */
+	static final int FULLSCREEN_MARGIN_X = 12;
+	static final int FULLSCREEN_MARGIN_TOP = 32;
+	static final int FULLSCREEN_MARGIN_BOTTOM = 12;
+	static final int FULLSCREEN_PANEL_PAD = 7;
+	static final int FULLSCREEN_PANE_GAP = 6;
+	static final int FULLSCREEN_LEFT_PANE_WIDTH = 150;
+	static final int FULLSCREEN_BUTTON_SIZE = 10;
+	static final int FULLSCREEN_TOOLBAR_HEIGHT = 14;
+	static final int FULLSCREEN_TOOLBAR_GAP = 2;
+	static final int FULLSCREEN_PREVIEW_BUTTON_COL_W = 20;
+	static final int FULLSCREEN_PREVIEW_BUTTON_GAP = 6;
+	static final int FULLSCREEN_PREVIEW_W = FULLSCREEN_LEFT_PANE_WIDTH
+			- FULLSCREEN_PREVIEW_BUTTON_COL_W - FULLSCREEN_PREVIEW_BUTTON_GAP;
+	static final int FULLSCREEN_SQUAD_HEADER_H = 100;
 	/** 宠物列表一页最多显示的条目数量。 */
 	static final int MAX_VISIBLE = 8;
 	/** 宠物列表每行显示的列数。 */
@@ -233,6 +251,13 @@ final class TrulyConstants {
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_open.png");
 	static final ResourceLocation SIDEBAR_CLOSE_ICON =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_close.png");
+	/** 全屏 / 退出全屏视图切换按钮图标。 */
+	static final ResourceLocation FULLSCREEN_ENTER_ICON = guiTexture("fullscreen_enter");
+	static final ResourceLocation FULLSCREEN_EXIT_ICON = guiTexture("fullscreen_exit");
+	/** 1.20.1 九宫格贴图（由 RenderHelper.blitNineSlice 绘制）。 */
+	static final ResourceLocation PANEL_BG_TEXTURE = guiTexture("panel_bg");
+	static final ResourceLocation INSET_BG_TEXTURE = guiTexture("inset_bg");
+	static final ResourceLocation PREVIEW_BG_TEXTURE = guiTexture("preview_bg");
 	/** 群体编队槽位纹理。 */
 	static final ResourceLocation SQUAD_SLOT =
 			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/slot.png");
@@ -251,6 +276,7 @@ final class TrulyConstants {
 
 	static final ResourceLocation WORLD_IN_A_BOTTLE_ICON = guiTexture("world_in_a_bottle");
 	static final ResourceLocation RELEASE_BOTTLE_ICON = guiTexture("release_bottle");
+	static final ResourceLocation ABSORPTION_BOTTLE_ICON = guiTexture("absorption_bottle");
 
 	/** 群体召唤按钮图标。 */
 	static final ResourceLocation SQUAD_SUMMON_ICON = RELEASE_BOTTLE_ICON;
