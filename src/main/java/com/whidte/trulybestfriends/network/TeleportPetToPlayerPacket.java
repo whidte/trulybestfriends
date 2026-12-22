@@ -3,23 +3,31 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.animal.horse.AbstractChestedHorse;
 import net.minecraft.world.entity.animal.horse.AbstractHorse;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import com.whidte.trulybestfriends.network.PacketContext;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -28,73 +36,61 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
-import java.util.function.Supplier;
 
-/** Server-side: teleport a released (non-recalled) pet to the player's current position. */
-public class TeleportPetToPlayerPacket {
+/** 服务端：把已释放（未收回）的宠物传送到玩家当前位置。 */
+public record TeleportPetToPlayerPacket(UUID petUuid) implements CustomPacketPayload {
     private enum RideSwapResult { SUCCESS, NO_SPACE, FAILED }
 
     private static final Set<UUID> UNTRACKED_DEATH_RELEASES = ConcurrentHashMap.newKeySet();
-    private final UUID petUuid;
+    public static final Type<TeleportPetToPlayerPacket> TYPE = PacketSupport.type("teleport_pet_to_player");
+    public static final StreamCodec<FriendlyByteBuf, TeleportPetToPlayerPacket> STREAM_CODEC =
+            PacketSupport.uuidCodec(TeleportPetToPlayerPacket::petUuid, TeleportPetToPlayerPacket::new);
 
-    public TeleportPetToPlayerPacket(UUID petUuid) {
-        this.petUuid = petUuid;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
-    public static void encode(TeleportPetToPlayerPacket packet, FriendlyByteBuf buf) {
-        buf.writeUUID(packet.petUuid);
+    public static void handle(TeleportPetToPlayerPacket packet, PacketContext context) {
+        handle(packet, context, true);
     }
 
-    public static TeleportPetToPlayerPacket decode(FriendlyByteBuf buf) {
-        return new TeleportPetToPlayerPacket(buf.readUUID());
+    static void handleWithoutRideSwap(UUID petUuid, PacketContext context) {
+        handle(new TeleportPetToPlayerPacket(petUuid), context, false);
     }
 
-    public static void handle(TeleportPetToPlayerPacket packet, PacketContext ctx) {
-        handle(packet, ctx, true);
-    }
-
-    static void handleWithoutRideSwap(UUID petUuid, PacketContext ctx) {
-        handle(new TeleportPetToPlayerPacket(petUuid), ctx, false);
-    }
-
-    private static void handle(TeleportPetToPlayerPacket packet, PacketContext ctx,
+    private static void handle(TeleportPetToPlayerPacket packet, PacketContext context,
                                boolean allowRideSwap) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
+        PacketSupport.onServer(context, player -> {
             ServerLevel playerLevel = player.serverLevel();
             LivingEntity rideSwapMount = allowRideSwap
                     ? getRideSwapMount(player, packet.petUuid, null)
                     : null;
             UUID rideSwapMountUuid = rideSwapMount != null ? rideSwapMount.getUUID() : null;
 
-            // Case 1: pet is alive in player's current dimension — teleport it directly
+            // 情况 1：宠物在玩家当前维度中存活——直接传送它
             Entity entity = playerLevel.getEntity(packet.petUuid);
             if (entity instanceof LivingEntity living && living.isAlive()) {
                 if (!trulybestfriends.isTrackedPet(packet.petUuid)
                         || !trulybestfriends.isOwnedBy(living, player.getUUID())) return;
                 if (rideSwapMountUuid != null) {
-                    RideSwapResult result = swapToLoadedTarget(player, living, rideSwapMountUuid);
-                    if (result != RideSwapResult.SUCCESS) {
-                        PetWarningPacket.send(player, result == RideSwapResult.NO_SPACE ? 4 : 1, packet.petUuid);
-                    }
+                    sendRideSwapWarningIfFailed(player, packet.petUuid,
+                            swapToLoadedTarget(player, living, rideSwapMountUuid));
                     return;
                 }
                 teleportEntityToPlayer(living, player, playerLevel);
                 return;
             }
 
-            // Read NBT for cross-dimension lookup
-            java.nio.file.Path ownerDir = PetIOUtil.getOwnerDir(player);
-            File nbtFile = ownerDir.resolve(packet.petUuid + ".nbt").toFile();
+            // 读取 NBT 以进行跨维度查找
+            File nbtFile = PetIOUtil.getOwnerDir(player).resolve(packet.petUuid + ".nbt").toFile();
             if (!nbtFile.exists()) {
-                PetWarningPacket.send(player, 1, packet.petUuid); // lost / no data
+                PetWarningPacket.send(player, 1, packet.petUuid);
                 return;
             }
 
@@ -106,82 +102,65 @@ public class TeleportPetToPlayerPacket {
                 return;
             }
 
-            // Filter: recalled or dead pets should not be summoned
+            // 过滤：已收回或已死亡的宠物不应被传送；已收回为物品的傀儡从携带容器释放，找不到则转为丢失
             if (nbt.getBoolean("Recalled")) {
-                PetWarningPacket.send(player, 0, packet.petUuid); // recalled
+                PetWarningPacket.send(player, 0, packet.petUuid);
                 return;
             }
             if (PetDeathState.isDeadSnapshot(nbt)) {
-                PetWarningPacket.send(player, 1, packet.petUuid); // dead
+                PetWarningPacket.send(player, 1, packet.petUuid);
                 return;
             }
 
-            // Resolve pet's dimension from NBT (no need to scan all dimensions)
-            ServerLevel petLevel = resolvePetLevel(player.server, nbt);
+            ServerLevel petLevel = PetIOUtil.getLevel(player.server, nbt.getString("Dimension"));
             if (petLevel == null) {
-                PetWarningPacket.send(player, 1, packet.petUuid); // unknown dimension
+                PetWarningPacket.send(player, 1, packet.petUuid);
                 return;
             }
 
-            // Case 2: pet is alive in another dimension (or same dim loaded chunk) —
-            // find and discard original, then summon from disk at player's location
+            // 情况 2：宠物在另一个维度中存活（或同一维度中已加载的区块）
             Entity petEntity = petLevel.getEntity(packet.petUuid);
             if (petEntity instanceof LivingEntity living && living.isAlive()) {
                 if (!trulybestfriends.isTrackedPet(packet.petUuid)
                         || !trulybestfriends.isOwnedBy(living, player.getUUID())) return;
                 if (rideSwapMountUuid != null) {
-                    RideSwapResult result = swapFromOtherLevel(player, living, petLevel, rideSwapMountUuid);
-                    if (result != RideSwapResult.SUCCESS) {
-                        PetWarningPacket.send(player, result == RideSwapResult.NO_SPACE ? 4 : 1, packet.petUuid);
-                    }
+                    sendRideSwapWarningIfFailed(player, packet.petUuid,
+                            swapFromOtherLevel(player, living, petLevel, rideSwapMountUuid));
                     return;
                 }
                 if (!RecallPetPacket.savePetToDisk(player.getUUID(), living, petLevel, false)) {
                     PetWarningPacket.send(player, 1, packet.petUuid);
                     return;
                 }
-                try {
-                    CompoundTag freshSnapshot = NbtFileIO.readCompressed(nbtFile);
-                    if (summonFromDisk(freshSnapshot, packet.petUuid, player, playerLevel)) {
-                        living.discard();
-                    } else {
-                        PetWarningPacket.send(player, 1, packet.petUuid);
-                    }
-                } catch (IOException e) {
-                    trulybestfriends.LOGGER.error("Failed to reload pet snapshot {}: {}",
-                            packet.petUuid, e.getMessage());
+                if (completeSummon(player, packet.petUuid)) {
+                    PetIOUtil.discardPet(living, player);
+                } else {
+                    PetWarningPacket.send(player, 1, packet.petUuid);
                 }
                 return;
             }
 
-            // Case 3: pet is in an unloaded chunk — force-load and defer to next tick.
-            // setChunkForced cannot return entities in the same tick (async entity
-            // loading), so we queue the request and process it in onServerTick.
-            // ChunkX/ChunkZ are derived from the entity's Pos (vanilla NBT stores
-            // only world coordinates, not chunk coordinates).
+            // 情况 3：宠物位于未加载的区块中——强制加载并推迟到下一个 tick
             var storedChunk = PetIOUtil.getStoredChunk(nbt);
             if (storedChunk != null) {
                 int cx = storedChunk.x;
                 int cz = storedChunk.z;
-                // If the chunk is already loaded but the entity wasn't found,
-                // it truly doesn't exist — don't waste time in the pending queue.
                 if (petLevel.hasChunk(cx, cz)) {
                     PetWarningPacket.send(player, 1, packet.petUuid);
                     return;
                 }
 
-                // Per-player limit: prevent unbounded queue growth from rapid re-summons
-                long playerPending = pendingSummons.stream()
-                        .filter(p -> p.playerUuid.equals(player.getUUID()))
-                        .count();
-                if (playerPending >= maxPendingPerPlayer()) {
-                    PetWarningPacket.send(player, 2, packet.petUuid);
-                    return;
+                int playerPending = 0;
+                boolean alreadyPending = false;
+                for (PendingSummon p : pendingSummons) {
+                    if (!p.playerUuid.equals(player.getUUID())) continue;
+                    playerPending++;
+                    if (p.petUuid.equals(packet.petUuid)) {
+                        alreadyPending = true;
+                        break;
+                    }
                 }
-                boolean alreadyPending = pendingSummons.stream().anyMatch(pending ->
-                        pending.playerUuid.equals(player.getUUID())
-                                && pending.petUuid.equals(packet.petUuid));
-                if (alreadyPending) {
+                if (alreadyPending || playerPending >= maxPendingPerPlayer()) {
                     PetWarningPacket.send(player, 2, packet.petUuid);
                     return;
                 }
@@ -193,39 +172,34 @@ public class TeleportPetToPlayerPacket {
                 PetWarningPacket.send(player, 1, packet.petUuid);
             }
         });
-        ctx.setPacketHandled(true);
+    }
+
+    private static void sendRideSwapWarningIfFailed(ServerPlayer player, UUID petUuid, RideSwapResult result) {
+        if (result != RideSwapResult.SUCCESS) {
+            PetWarningPacket.send(player, result == RideSwapResult.NO_SPACE ? 4 : 1, petUuid);
+        }
     }
 
     private static void teleportEntityToPlayer(LivingEntity entity, ServerPlayer player, ServerLevel level) {
         standPetUp(entity);
 
-        // If the pet is a Mob, within 16 blocks, and can path to the player —
-        // make it walk to a safe point near the player instead of teleporting.
-        if (entity instanceof Mob mob && mob.isAlive()) {
-            double distance = entity.position().distanceTo(player.position());
-            if (distance <= 16.0) {
-                BlockPos safePos = findSafeBlockNearPlayer(level, player, entity);
-                if (safePos != null) {
-                    PathNavigation nav = mob.getNavigation();
-                    Path path = nav.createPath(safePos, 1);
-                    if (path != null && path.canReach()) {
-                        nav.moveTo(path, 1.2);
-                        return;
-                    }
+        // 如果宠物是 Mob、距离在 16 格以内且能寻路到玩家——走过去而不是传送
+        if (entity instanceof Mob mob && mob.isAlive() && entity.distanceTo(player) <= 16.0) {
+            Vec3 walkPos = PetIOUtil.findSafePositionNearPlayer(level, player, entity, 1, 4, 12);
+            if (walkPos != null) {
+                PathNavigation nav = mob.getNavigation();
+                Path path = nav.createPath(BlockPos.containing(walkPos), 1);
+                if (path != null && path.canReach()) {
+                    nav.moveTo(path, 1.2);
+                    return;
                 }
             }
         }
 
-        // Fallback: teleport directly
-        int radius = Math.max(1, (int) Math.ceil(entity.getBbWidth()));
-        Vec3 safePosition = PetIOUtil.findSafePositionNearPlayer(level, player, entity, radius, 6, 16);
-        if (safePosition != null) {
-            entity.teleportTo(safePosition.x, safePosition.y, safePosition.z);
-            entity.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
-            return;
-        }
-        entity.teleportTo(player.getX(), player.getY(), player.getZ());
-        entity.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
+        // 兜底：直接传送
+        Vec3 target = PetIOUtil.findSafeOrPlayerPos(level, player, entity);
+        entity.teleportTo(target.x, target.y, target.z);
+        entity.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
     }
 
     private static LivingEntity getRideSwapMount(ServerPlayer player, UUID targetPetUuid,
@@ -266,8 +240,8 @@ public class TeleportPetToPlayerPacket {
             target.setXRot(xRot);
             target.setYHeadRot(yRot);
         } finally {
-            // Recreate the tracker so even a sub-threshold move is sent as an
-            // absolute spawn position before the passenger update.
+            // 重建追踪器，这样即使是低于阈值的移动也会在乘客更新之前
+            // 作为绝对生成位置发送出去。
             level.getChunkSource().addEntity(target);
         }
     }
@@ -287,14 +261,16 @@ public class TeleportPetToPlayerPacket {
         try {
             CompoundTag snapshot = NbtFileIO.readCompressed(nbtFile);
             Entity restored = summonFromDiskAt(snapshot, originalTarget.getUUID(), player,
-                    player.serverLevel(), currentMount.position(), currentMount.getYRot(), currentMount.getXRot());
+                    player.serverLevel(), currentMount.position(), currentMount.getYRot(),
+                    currentMount.getXRot(), PetIOUtil.ownerHintFor(nbtFile, player));
             if (restored == null) return RideSwapResult.FAILED;
             if (finishRideSwap(player, currentMount, restored)) {
-                originalTarget.discard();
+                PetIOUtil.discardPet(originalTarget, player);
                 return RideSwapResult.SUCCESS;
             }
-            restored.discard();
-            restoreRideSwapTargetSnapshot(nbtFile, snapshot, originalTarget.getUUID(), targetLevel);
+            PetIOUtil.discardPet(restored, player);
+            PetIOUtil.tryWritePetState(nbtFile, snapshot, targetLevel, originalTarget.getUUID(),
+                    "roll back ride swap target");
             return RideSwapResult.FAILED;
         } catch (IOException e) {
             trulybestfriends.LOGGER.error("Failed to prepare ride swap target {}: {}",
@@ -310,16 +286,6 @@ public class TeleportPetToPlayerPacket {
                 && !level.getBlockCollisions(target, box.deflate(1.0E-7D)).iterator().hasNext();
     }
 
-    private static void restoreRideSwapTargetSnapshot(File nbtFile, CompoundTag snapshot,
-                                                       UUID petUuid, ServerLevel level) {
-        try {
-            PetIOUtil.writePetState(nbtFile, snapshot, level, petUuid);
-        } catch (IOException e) {
-            trulybestfriends.LOGGER.error("Failed to roll back ride swap target {}: {}",
-                    petUuid, e.getMessage(), e);
-        }
-    }
-
     private static boolean finishRideSwap(ServerPlayer player, LivingEntity currentMount, Entity target) {
         ServerLevel level = player.serverLevel();
         if (!RecallPetPacket.savePetToDisk(player.getUUID(), currentMount, level, true)) return false;
@@ -329,9 +295,9 @@ public class TeleportPetToPlayerPacket {
         }
         currentMount.ejectPassengers();
         currentMount.stopRiding();
-        currentMount.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
-        currentMount.discard();
-        target.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
+        currentMount.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
+        PetIOUtil.discardPet(currentMount, player);
+        target.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
         return true;
     }
 
@@ -342,135 +308,239 @@ public class TeleportPetToPlayerPacket {
 
         CompoundTag releasedNbt = recalledNbt.copy();
         releasedNbt.remove("Recalled");
-        Entity spaceProbe = PetEntitySnapshot.restore(prepareSummonSnapshot(releasedNbt), petUuid, level);
+        UUID ownerHint = PetIOUtil.ownerHintFor(nbtFile, player);
+        Entity spaceProbe = PetEntitySnapshot.restore(prepareSummonSnapshot(releasedNbt), petUuid, level, ownerHint);
         if (spaceProbe != null) standPetUp(spaceProbe);
         if (spaceProbe != null && !hasRideSwapSpace(level, spaceProbe, currentMount.position())) {
             PetWarningPacket.send(player, 4, petUuid);
             return true;
         }
-        try {
-            PetIOUtil.writePetState(nbtFile, releasedNbt, level, petUuid);
-        } catch (IOException e) {
-            trulybestfriends.LOGGER.error("Failed to prepare recalled ride swap target {}: {}",
-                    petUuid, e.getMessage());
+        if (!PetIOUtil.tryWritePetState(nbtFile, releasedNbt, level, petUuid, "prepare recalled ride swap target")) {
             PetWarningPacket.send(player, 3, petUuid);
             return true;
         }
 
         Entity restored = summonFromDiskAt(releasedNbt, petUuid, player, level,
-                currentMount.position(), currentMount.getYRot(), currentMount.getXRot());
+                currentMount.position(), currentMount.getYRot(), currentMount.getXRot(), ownerHint);
         if (restored != null && finishRideSwap(player, currentMount, restored)) return true;
-        if (restored != null) restored.discard();
-        try {
-            PetIOUtil.writePetState(nbtFile, recalledNbt, level, petUuid);
-        } catch (IOException rollbackError) {
-            trulybestfriends.LOGGER.error("Failed to roll back recalled ride swap target {}: {}",
-                    petUuid, rollbackError.getMessage(), rollbackError);
-        }
+        if (restored != null) PetIOUtil.discardPet(restored, player);
+        PetIOUtil.tryWritePetState(nbtFile, recalledNbt, level, petUuid, "roll back recalled ride swap target");
         PetWarningPacket.send(player, 3, petUuid);
         return true;
     }
 
-    /**
-     * Find a safe, pathable BlockPos near the player for the pet to walk to.
-     * Searches in expanding rings around the player's position.
-     */
-    private static BlockPos findSafeBlockNearPlayer(ServerLevel level, ServerPlayer player, Entity entity) {
-        Vec3 safePosition = PetIOUtil.findSafePositionNearPlayer(level, player, entity, 1, 4, 12);
-        return safePosition != null ? BlockPos.containing(safePosition) : null;
+    static boolean summonFromDisk(CompoundTag nbt, UUID petUuid, ServerPlayer player, ServerLevel level,
+                                  UUID ownerHint) {
+        return summonEntityFromDisk(nbt, petUuid, player, level, ownerHint, null) != null;
     }
 
-    static boolean summonFromDisk(CompoundTag nbt, UUID petUuid, ServerPlayer player, ServerLevel level) {
-        CompoundTag summonNbt = prepareSummonSnapshot(nbt);
-        Entity entity = PetEntitySnapshot.restore(summonNbt, petUuid, level);
-        if (entity == null) return false;
-        restoreChestInventory(entity, summonNbt);
-        standPetUp(entity);
-
-        float bbWidth = entity instanceof LivingEntity living ? living.getBbWidth() : 0.6f;
-        int radius = Math.max(1, (int) Math.ceil(bbWidth));
-        Vec3 safePosition = PetIOUtil.findSafePositionNearPlayer(level, player, entity, radius, 6, 16);
-        if (safePosition != null) {
-            entity.setPos(safePosition.x, safePosition.y, safePosition.z);
-            if (!level.tryAddFreshEntityWithPassengers(entity)) return false;
-            finishRestoredEntity(entity, summonNbt, player, level);
-            if (entity instanceof LivingEntity living) {
-                living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
-            }
-            return true;
-        }
-        entity.setPos(player.getX(), player.getY(), player.getZ());
-        if (level.tryAddFreshEntityWithPassengers(entity)) {
-            finishRestoredEntity(entity, summonNbt, player, level);
-            return true;
-        }
-        return false;
+    @Nullable
+    static Entity summonEntityFromDisk(CompoundTag nbt, UUID petUuid, ServerPlayer player, ServerLevel level,
+                                       UUID ownerHint, @Nullable Vec3 preferredPos) {
+        return spawnRestoredEntity(nbt, petUuid, player, level, ownerHint, preferredPos, null, null);
     }
 
     private static Entity summonFromDiskAt(CompoundTag nbt, UUID petUuid, ServerPlayer player,
-                                           ServerLevel level, Vec3 position, float yRot, float xRot) {
+                                           ServerLevel level, Vec3 position, float yRot, float xRot,
+                                           UUID ownerHint) {
+        return spawnRestoredEntity(nbt, petUuid, player, level, ownerHint, position, yRot, xRot);
+    }
+
+    @Nullable
+    private static Entity spawnRestoredEntity(CompoundTag nbt, UUID petUuid, ServerPlayer player,
+                                              ServerLevel level, UUID ownerHint, @Nullable Vec3 fixedPos,
+                                              @Nullable Float yRot, @Nullable Float xRot) {
         CompoundTag summonNbt = prepareSummonSnapshot(nbt);
-        Entity entity = PetEntitySnapshot.restore(summonNbt, petUuid, level);
+        Entity entity = PetEntitySnapshot.restore(summonNbt, petUuid, level, ownerHint);
         if (entity == null) return null;
         restoreChestInventory(entity, summonNbt);
         standPetUp(entity);
-        entity.setPos(position);
-        entity.setYRot(yRot);
-        entity.setXRot(xRot);
+
+        boolean playSound = false;
+        Vec3 pos = fixedPos;
+        if (pos == null) {
+            float bbWidth = entity instanceof LivingEntity living ? living.getBbWidth() : 0.6f;
+            int radius = Math.max(1, (int) Math.ceil(bbWidth));
+            Vec3 safe = PetIOUtil.findSafePositionNearPlayer(level, player, entity, radius, 6, 16);
+            pos = safe != null ? safe : player.position();
+            playSound = safe != null;
+        }
+        entity.setPos(pos.x, pos.y, pos.z);
+        if (yRot != null) entity.setYRot(yRot);
+        if (xRot != null) entity.setXRot(xRot);
         if (!level.tryAddFreshEntityWithPassengers(entity)) return null;
         finishRestoredEntity(entity, summonNbt, player, level);
+        if (playSound && entity instanceof LivingEntity living) {
+            living.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
+        }
         return entity;
+    }
+
+    public static boolean isReleasingUntrackedDeath(UUID petUuid) {
+        return UNTRACKED_DEATH_RELEASES.contains(petUuid);
+    }
+
+    /** 以存活状态添加一个已存储的死亡宠物，使取消追踪能在施加致命伤害之前完成。 */
+    public static Entity releaseDeadPetForUntracking(CompoundTag nbt, UUID petUuid,
+                                                      ServerPlayer player, ServerLevel level,
+                                                      UUID ownerHint) {
+        CompoundTag releaseNbt = PetDeathState.prepareForUntrackedRelease(nbt);
+        Entity entity = PetEntitySnapshot.restore(releaseNbt, petUuid, level, ownerHint);
+        if (!(entity instanceof LivingEntity living)) return null;
+        restoreChestInventory(entity, releaseNbt);
+        living.setHealth(1.0F);
+        entity.setPos(PetIOUtil.findSafeOrPlayerPos(level, player, living));
+
+        UNTRACKED_DEATH_RELEASES.add(petUuid);
+        try {
+            if (!level.tryAddFreshEntityWithPassengers(entity)) return null;
+        } finally {
+            UNTRACKED_DEATH_RELEASES.remove(petUuid);
+        }
+        restoreChestInventory(entity, releaseNbt);
+        living.setHealth(1.0F);
+        return entity;
+    }
+
+    static CompoundTag prepareSummonSnapshot(CompoundTag nbt) {
+        CompoundTag snapshot = nbt.copy();
+        BoundRecallGroup.clearTags(snapshot);
+        if (snapshot.getBoolean("Sitting")) snapshot.putBoolean("Sitting", false);
+        return snapshot;
+    }
+
+    private static void standPetUp(Entity entity) {
+        if (entity instanceof TamableAnimal tamable) {
+            tamable.setOrderedToSit(false);
+            tamable.setInSittingPose(false);
+        }
     }
 
     private static void finishRestoredEntity(Entity entity, CompoundTag nbt,
                                                ServerPlayer player, ServerLevel level) {
-        // Some container capabilities are only exposed after onAddedToWorld. Repeat
-        // their restoration, then replace the empty snapshot queued by EntityJoinLevelEvent.
+        // 能力可能只有在实体加入世界之后才会暴露。
         restoreChestInventory(entity, nbt);
         if (!trulybestfriends.persistRestoredPet(player.getUUID(), entity, level)) {
             trulybestfriends.LOGGER.error("Failed to persist restored container snapshot for {}", entity.getUUID());
         }
     }
 
-    /** Restores a modded entity inventory through Fabric's transfer API. */
+    /** 还原马/容器的物品栏，但不替换其当前容器。 */
     public static void restoreChestInventory(Entity entity, CompoundTag nbt) {
-        if (entity instanceof AbstractHorse) return;
-        if (!nbt.contains("TBF_ItemHandlerSize", 3)
-                && !nbt.contains("TBF_ItemHandlerItems", 9)) return;
+        boolean hasContainerBackup = nbt.contains("TBF_ChestSize", 3)
+                || nbt.contains("TBF_ChestItems", 9)
+                || nbt.getBoolean("ChestedHorse");
+        boolean hasItemHandlerBackup = nbt.contains("TBF_ItemHandlerSize", 3)
+                || nbt.contains("TBF_ItemHandlerItems", 9);
+        if (!hasContainerBackup && !hasItemHandlerBackup)
+            return;
 
-        TrulyInventory handler = inventoryOf(entity);
-        if (handler == null) return;
         try {
-            InventoryRestoreResult result = restoreItemHandler(handler, nbt);
-            if (result == InventoryRestoreResult.CONFLICT) {
+            if (entity instanceof AbstractChestedHorse chestedHorse
+                    && !chestedHorse.hasChest()
+                    && (nbt.getBoolean("ChestedHorse") || nbt.getInt("TBF_ChestSize") > 1)) {
+                chestedHorse.getSlot(AbstractHorse.CHEST_SLOT_OFFSET)
+                        .set(new ItemStack(Items.CHEST));
+            }
+
+            Container inventory = getEntityInventory(entity);
+            if (inventory == null) {
+                restoreItemHandler(entity, nbt);
+                return;
+            }
+            if (!hasContainerBackup) return;
+
+            int savedSize = nbt.contains("TBF_ChestSize", 3)
+                    ? nbt.getInt("TBF_ChestSize")
+                    : inventory.getContainerSize();
+            int restorableSlots = Math.min(Math.max(savedSize, 0), inventory.getContainerSize());
+            List<ItemStack> backup = emptyInventory(restorableSlots);
+
+            // TBF 容器备份使用当前容器的绝对槽位索引。
+            if (nbt.contains("TBF_ChestItems", 9)) {
+                readBackupItems(backup, nbt.getList("TBF_ChestItems", 10),
+                        entity.registryAccess(), 0);
+            }
+
+            // 原版 1.21 马匹的 Items 相对于箱子。它们的整个范围，
+            // 包括被省略的空槽位，对旧数据具有权威性。
+            if (nbt.contains("Items", 9)) {
+                int slotOffset = entity instanceof AbstractChestedHorse ? 1 : 0;
+                for (int slot = slotOffset; slot < restorableSlots; slot++) {
+                    backup.set(slot, ItemStack.EMPTY);
+                }
+                readBackupItems(backup, nbt.getList("Items", 10),
+                        entity.registryAccess(), slotOffset);
+            }
+
+            InventoryRestoreResult result = restoreInventoryIfSafe(restorableSlots,
+                    inventory::getItem, backup, inventory::setItem,
+                    ItemStack::isEmpty, ItemStack::matches, ItemStack::copy);
+            if (result == InventoryRestoreResult.RESTORED) {
+                inventory.setChanged();
+            } else if (result == InventoryRestoreResult.CONFLICT) {
                 trulybestfriends.LOGGER.warn(
-                        "Skipped item-handler backup for {} because its live inventory is nonempty and differs",
+                        "Skipped container backup for {} because its live inventory is nonempty and differs",
                         entity.getClass().getSimpleName());
             }
-        } catch (RuntimeException e) {
-            trulybestfriends.LOGGER.error("Failed to restore item handler for {}: {}",
+        } catch (Exception e) {
+            trulybestfriends.LOGGER.error(
+                    "restoreChestInventory: failed for {}: {}",
                     entity.getClass().getSimpleName(), e.getMessage(), e);
         }
     }
 
-    static InventoryRestoreResult restoreItemHandler(TrulyInventory handler, CompoundTag nbt) {
-        int savedSize = nbt.getInt("TBF_ItemHandlerSize");
-        int restorableSlots = Math.min(Math.max(savedSize, 0), handler.getSlots());
-        List<ItemStack> backup = emptyInventory(restorableSlots);
-        net.minecraft.nbt.ListTag items = nbt.getList("TBF_ItemHandlerItems", 10);
+    /** 使用稳定的 NeoForge/公开容器 API 备份当前物品栏。 */
+    public static void backupChestInventory(Entity entity, CompoundTag nbt) {
+        try {
+            Container inventory = getEntityInventory(entity);
+            if (inventory == null) {
+                backupItemHandler(entity, nbt);
+                return;
+            }
+
+            int size = inventory.getContainerSize();
+            nbt.putInt("TBF_ChestSize", size);
+            nbt.put("TBF_ChestItems", saveContainerItems(inventory, entity.registryAccess()));
+        } catch (Exception e) {
+            trulybestfriends.LOGGER.error(
+                    "backupChestInventory: failed for {}: {}",
+                    entity.getClass().getSimpleName(), e.getMessage(), e);
+        }
+    }
+
+    static ListTag saveContainerItems(Container inventory, HolderLookup.Provider registries) {
+        return saveSlots(inventory.getContainerSize(), inventory::getItem, registries, true);
+    }
+
+    private static ListTag saveSlots(int size, IntFunction<ItemStack> getter,
+                                     HolderLookup.Provider registries, boolean byteSlot) {
+        ListTag items = new ListTag();
+        for (int slot = 0; slot < size; slot++) {
+            ItemStack stack = getter.apply(slot);
+            if (stack.isEmpty()) continue;
+            CompoundTag tag = new CompoundTag();
+            if (byteSlot) tag.putByte("Slot", (byte) slot);
+            else tag.putInt("Slot", slot);
+            items.add(stack.save(registries, tag));
+        }
+        return items;
+    }
+
+    private static void readBackupItems(List<ItemStack> backup, ListTag items,
+                                        HolderLookup.Provider registries, int slotOffset) {
         for (int i = 0; i < items.size(); i++) {
             CompoundTag itemTag = items.getCompound(i);
-            int slot = itemTag.getInt("Slot");
-            if (slot < 0 || slot >= restorableSlots) continue;
-            ItemStack stack = ItemStack.of(itemTag);
+            Tag slotTag = itemTag.get("Slot");
+            int encodedSlot = slotTag != null && slotTag.getId() == Tag.TAG_BYTE
+                    ? itemTag.getByte("Slot") & 255
+                    : itemTag.getInt("Slot");
+            int slot = encodedSlot + slotOffset;
+            if (slot < 0 || slot >= backup.size()) continue;
+
+            ItemStack stack = ItemStack.parseOptional(registries, itemTag);
             if (!stack.isEmpty()) backup.set(slot, stack);
         }
-        return restoreInventoryIfSafe(restorableSlots, handler::getStackInSlot,
-                backup, handler::setStackInSlot, ItemStack::isEmpty,
-                (current, expected) -> current.isEmpty() && expected.isEmpty()
-                        || (current.getCount() == expected.getCount()
-                        && ItemStack.isSameItemSameTags(current, expected)),
-                ItemStack::copy);
     }
 
     private static List<ItemStack> emptyInventory(int size) {
@@ -507,85 +577,25 @@ public class TeleportPetToPlayerPacket {
         return InventoryRestoreResult.RESTORED;
     }
 
-    /** Backs up modded inventories exposed through the transfer API; vanilla horse data stays authoritative. */
-    public static void backupChestInventory(Entity entity, CompoundTag nbt) {
-        if (entity instanceof AbstractHorse) return;
-        TrulyInventory handler = inventoryOf(entity);
-        if (handler == null) return;
-        backupItemHandler(handler, nbt);
-    }
-
-    static void backupItemHandler(TrulyInventory handler, CompoundTag nbt) {
-        try {
-            net.minecraft.nbt.ListTag items = new net.minecraft.nbt.ListTag();
-            for (int slot = 0; slot < handler.getSlots(); slot++) {
-                ItemStack stack = handler.getStackInSlot(slot);
-                if (stack.isEmpty()) continue;
-                CompoundTag tag = new CompoundTag();
-                tag.putInt("Slot", slot);
-                stack.save(tag);
-                items.add(tag);
-            }
-            nbt.putInt("TBF_ItemHandlerSize", handler.getSlots());
-            nbt.put("TBF_ItemHandlerItems", items);
-        } catch (RuntimeException e) {
-            trulybestfriends.LOGGER.error("Failed to back up item handler for {}: {}",
-                    handler.getClass().getSimpleName(), e.getMessage(), e);
-        }
-    }
-
-    /** Minimal IItemHandler-like view used by the backup/restore paths. */
-    interface TrulyInventory {
-        int getSlots();
-        ItemStack getStackInSlot(int slot);
-        void setStackInSlot(int slot, ItemStack stack);
-    }
-
-    /** Adapts a vanilla {@code Container} (the common Fabric inventory contract) to the internal view. */
-    private static final class ContainerInventory implements TrulyInventory {
-        private final net.minecraft.world.Container container;
-
-        private ContainerInventory(net.minecraft.world.Container container) {
-            this.container = container;
-        }
-
-        @Override
-        public int getSlots() {
-            return container.getContainerSize();
-        }
-
-        @Override
-        public ItemStack getStackInSlot(int slot) {
-            if (slot < 0 || slot >= container.getContainerSize()) return ItemStack.EMPTY;
-            ItemStack stack = container.getItem(slot);
-            return stack == null ? ItemStack.EMPTY : stack;
-        }
-
-        @Override
-        public void setStackInSlot(int slot, ItemStack stack) {
-            if (slot < 0 || slot >= container.getContainerSize()) return;
-            container.setItem(slot, stack);
-        }
-    }
-
-    private static TrulyInventory inventoryOf(Entity entity) {
-        if (entity instanceof net.minecraft.world.Container container) {
-            return new ContainerInventory(container);
-        }
+    private static Container getEntityInventory(Entity entity) {
+        if (entity instanceof AbstractHorse) return null;
+        if (entity instanceof Container container) return container;
         return null;
     }
 
-    /** Resolve the ServerLevel where the pet was last saved, using NBT Dimension field. */
-    private static ServerLevel resolvePetLevel(MinecraftServer server, CompoundTag nbt) {
-        if (!nbt.contains("Dimension", 8)) return null;
-        return PetIOUtil.getLevel(server, nbt.getString("Dimension"));
+    private static void backupItemHandler(Entity entity, CompoundTag nbt) {
+        // Fabric 无 Forge/NeoForge IItemHandler 能力；容器备份已由 getEntityInventory 处理。
     }
 
-    // ---- Pending summon queue for pets in unloaded chunks ----
+    private static void restoreItemHandler(Entity entity, CompoundTag nbt) {
+        // Fabric 无 Forge/NeoForge IItemHandler 能力；容器还原已由 getEntityInventory 处理。
+    }
 
-    private static final List<PendingSummon> pendingSummons = new CopyOnWriteArrayList<>();
-    private static final int MAX_PENDING_ATTEMPTS = 100; // ~5s at 20 TPS
-    /** Max simultaneous pending summons per player. = Config.maxPendingSummons + 2 buffer. */
+    // ---- 用于未加载区块中宠物的待处理召唤队列 ----
+
+    private static final List<PendingSummon> pendingSummons = new ArrayList<>();
+    private static final int MAX_PENDING_ATTEMPTS = 100; // 20 TPS 下约 5 秒
+    /** 每名玩家同时待处理召唤的最大数量。= Config.maxPendingSummons + 2 的缓冲。 */
     private static int maxPendingPerPlayer() {
         return Config.maxPendingSummons + 2;
     }
@@ -611,19 +621,19 @@ public class TeleportPetToPlayerPacket {
     }
 
     /**
-     * Called from trulybestfriends.onServerTick each tick.
-     * Processes pending summon requests for pets in unloaded chunks.
-     * Once the chunk loads and the original entity is found, discards it and
-     * summons the pet from disk at the player's location.
+     * 每个 tick 由 trulybestfriends.onServerTick 调用。
+     * 处理未加载区块中宠物的待处理召唤请求。
+     * 一旦区块加载且找到原实体，就将其丢弃，并在玩家位置
+     * 从磁盘召唤该宠物。
      */
     public static void tickPendingSummons(MinecraftServer server) {
         if (pendingSummons.isEmpty()) return;
 
-        for (PendingSummon pending : pendingSummons) {
+        for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
             ServerPlayer player = server.getPlayerList().getPlayer(pending.playerUuid);
 
             if (player == null) {
-                // Player logged out — clean up forced chunk and cancel
+                // 玩家已登出——清理强制加载的区块并取消
                 finishPendingSummon(pending);
                 continue;
             }
@@ -656,13 +666,13 @@ public class TeleportPetToPlayerPacket {
             }
             if (pending.petLevel == player.serverLevel()) {
                 if (recreateAfterForcedLoad(living, player, pending.petLevel)) finishPendingSummon(pending);
-                else failPendingSummon(pending, player);
+                else finishPendingSummon(pending, player);
                 continue;
             }
-            // Chunk loaded — discard original and summon at player
+            // 区块已加载：丢弃原实体并在玩家处召唤。
             if (RecallPetPacket.savePetToDisk(player.getUUID(), living, pending.petLevel, false)
                     && completeSummon(player, pending.petUuid)) {
-                living.discard();
+                PetIOUtil.discardPet(living, player);
                 finishPendingSummon(pending);
             } else {
                 failPendingSummon(pending, player);
@@ -686,9 +696,9 @@ public class TeleportPetToPlayerPacket {
     }
 
     /**
-     * Re-adds a pet loaded from a forced chunk so nearby clients receive a fresh
-     * tracking/spawn sequence. A coordinate-only teleport can leave the entity
-     * tracked from its old section until after that section is unloaded.
+     * 重新添加从强制加载区块中载入的宠物，使附近客户端收到全新的
+     * 追踪/生成序列。仅进行坐标传送可能使实体一直从其旧区段被追踪，
+     * 直到该区段卸载之后才结束。
      */
     private static boolean recreateAfterForcedLoad(LivingEntity original, ServerPlayer player, ServerLevel level) {
         UUID petUuid = original.getUUID();
@@ -703,60 +713,20 @@ public class TeleportPetToPlayerPacket {
             return false;
         }
 
-        original.discard();
-        if (summonFromDisk(snapshot, petUuid, player, level)) return true;
+        PetIOUtil.discardPet(original, player);
+        UUID ownerHint = PetIOUtil.ownerHintFor(nbtFile, player);
+        if (summonFromDisk(snapshot, petUuid, player, level, ownerHint)) return true;
 
         trulybestfriends.LOGGER.error("Failed to re-add forced-chunk pet {}; restoring its original snapshot", petUuid);
-        if (!restoreAtStoredPosition(snapshot, petUuid, player, level)) {
+        if (!restoreAtStoredPosition(snapshot, petUuid, player, level, ownerHint)) {
             trulybestfriends.LOGGER.error("Failed to restore pet {} after a failed forced-chunk teleport", petUuid);
         }
         return false;
     }
 
-    public static boolean isReleasingUntrackedDeath(UUID petUuid) {
-        return UNTRACKED_DEATH_RELEASES.contains(petUuid);
-    }
-
-    /** Adds a stored-dead pet alive so untracking can finish before fatal damage is applied. */
-    public static Entity releaseDeadPetForUntracking(CompoundTag nbt, UUID petUuid,
-                                                      ServerPlayer player, ServerLevel level) {
-        CompoundTag releaseNbt = PetDeathState.prepareForUntrackedRelease(nbt);
-        Entity entity = PetEntitySnapshot.restore(releaseNbt, petUuid, level);
-        if (!(entity instanceof LivingEntity living)) return null;
-        restoreChestInventory(entity, releaseNbt);
-        living.setHealth(1.0F);
-
-        int radius = Math.max(1, (int) Math.ceil(living.getBbWidth()));
-        Vec3 safePosition = PetIOUtil.findSafePositionNearPlayer(level, player, living, radius, 6, 16);
-        entity.setPos(safePosition != null ? safePosition : player.position());
-
-        UNTRACKED_DEATH_RELEASES.add(petUuid);
-        try {
-            if (!level.tryAddFreshEntityWithPassengers(entity)) return null;
-        } finally {
-            UNTRACKED_DEATH_RELEASES.remove(petUuid);
-        }
-        restoreChestInventory(entity, releaseNbt);
-        living.setHealth(1.0F);
-        return entity;
-    }
-
-    static CompoundTag prepareSummonSnapshot(CompoundTag nbt) {
-        CompoundTag snapshot = nbt.copy();
-        if (snapshot.getBoolean("Sitting")) snapshot.putBoolean("Sitting", false);
-        return snapshot;
-    }
-
-    private static void standPetUp(Entity entity) {
-        if (entity instanceof TamableAnimal tamable) {
-            tamable.setOrderedToSit(false);
-            tamable.setInSittingPose(false);
-        }
-    }
-
     private static boolean restoreAtStoredPosition(CompoundTag snapshot, UUID petUuid,
-                                                    ServerPlayer player, ServerLevel level) {
-        Entity restored = PetEntitySnapshot.restore(snapshot, petUuid, level);
+                                                    ServerPlayer player, ServerLevel level, UUID ownerHint) {
+        Entity restored = PetEntitySnapshot.restore(snapshot, petUuid, level, ownerHint);
         if (restored == null) return false;
         restoreChestInventory(restored, snapshot);
         if (!level.tryAddFreshEntityWithPassengers(restored)) return false;
@@ -764,7 +734,7 @@ public class TeleportPetToPlayerPacket {
         return true;
     }
 
-    /** Read NBT and summon pet from disk at player's current location. */
+    /** 读取 NBT 并在玩家当前位置从磁盘召唤宠物。 */
     private static boolean completeSummon(ServerPlayer player, UUID petUuid) {
         ServerLevel playerLevel = player.serverLevel();
         java.nio.file.Path ownerDir = PetIOUtil.getOwnerDir(player);
@@ -772,7 +742,7 @@ public class TeleportPetToPlayerPacket {
         if (!nbtFile.exists()) return false;
         try {
             CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
-            return summonFromDisk(nbt, petUuid, player, playerLevel);
+            return summonFromDisk(nbt, petUuid, player, playerLevel, PetIOUtil.ownerHintFor(nbtFile, player));
         } catch (IOException e) {
             trulybestfriends.LOGGER.error("Failed to complete summon for {}: {}", petUuid, e.getMessage());
             return false;
@@ -780,22 +750,31 @@ public class TeleportPetToPlayerPacket {
     }
 
     public static void clearPendingSummons() {
+        for (PendingSummon pending : pendingSummons) {
+            trulybestfriends.releaseForcedChunk(pending.petLevel, pending.chunkX, pending.chunkZ);
+        }
         pendingSummons.clear();
     }
 
-    /** Cancel a queued summon when its pet is explicitly untracked/deleted. */
-    public static void cancelPendingSummons(UUID playerUuid, UUID petUuid) {
+    private static void cancelPendingSummonsIf(Predicate<PendingSummon> predicate) {
         for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
-            if (pending.playerUuid.equals(playerUuid) && pending.petUuid.equals(petUuid)) {
-                finishPendingSummon(pending);
-            }
+            if (predicate.test(pending)) finishPendingSummon(pending);
         }
     }
 
-    /** Cancel every queued summon belonging to one player. */
+    /** 当宠物被显式取消追踪/删除时，取消其排队的召唤。 */
+    public static void cancelPendingSummons(UUID playerUuid, UUID petUuid) {
+        cancelPendingSummonsIf(p -> p.playerUuid.equals(playerUuid) && p.petUuid.equals(petUuid));
+    }
+
+    /** 不限主人，取消所有指向指定宠物的排队召唤并释放强制加载区块。 */
+    public static void cancelPendingSummonsForPet(UUID petUuid) {
+        if (petUuid == null) return;
+        cancelPendingSummonsIf(p -> p.petUuid.equals(petUuid));
+    }
+
+    /** 取消属于某一名玩家的所有排队召唤。 */
     public static void cancelPendingSummons(UUID playerUuid) {
-        for (PendingSummon pending : new ArrayList<>(pendingSummons)) {
-            if (pending.playerUuid.equals(playerUuid)) finishPendingSummon(pending);
-        }
+        cancelPendingSummonsIf(p -> p.playerUuid.equals(playerUuid));
     }
 }

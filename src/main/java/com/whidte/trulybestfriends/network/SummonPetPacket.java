@@ -3,53 +3,39 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import com.whidte.trulybestfriends.network.PacketContext;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 import java.io.File;
-import java.nio.file.Path;
 import java.util.UUID;
-import java.util.function.Supplier;
 
-/** Summons one tracked pet through the same paths used by the pet-screen summon button. */
-public class SummonPetPacket {
-    private final UUID petUuid;
+/** 通过与宠物界面召唤按钮相同的路径召唤一只已追踪的宠物。 */
+public record SummonPetPacket(UUID petUuid) implements CustomPacketPayload {
+    public static final Type<SummonPetPacket> TYPE = PacketSupport.type("summon_pet");
+    public static final StreamCodec<FriendlyByteBuf, SummonPetPacket> STREAM_CODEC =
+            PacketSupport.uuidCodec(SummonPetPacket::petUuid, SummonPetPacket::new);
 
-    public SummonPetPacket(UUID petUuid) {
-        this.petUuid = petUuid;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
-    public static void encode(SummonPetPacket packet, FriendlyByteBuf buf) {
-        buf.writeUUID(packet.petUuid);
-    }
-
-    public static SummonPetPacket decode(FriendlyByteBuf buf) {
-        return new SummonPetPacket(buf.readUUID());
-    }
-
-    public static void handle(SummonPetPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
-            Path ownerDir = PetIOUtil.getOwnerDir(player);
-            File nbtFile = ownerDir.resolve(packet.petUuid + ".nbt").toFile();
+    public static void handle(SummonPetPacket packet, PacketContext context) {
+        PacketSupport.onServer(context, player -> {
+            File nbtFile = PetIOUtil.getOwnerDir(player).resolve(packet.petUuid + ".nbt").toFile();
             if (!nbtFile.exists()) return;
             try {
                 CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
                 if (PetDeathState.isDeadSnapshot(nbt)) return;
-                // Delegate unconditionally to the pet-screen summon button paths:
-                // TeleportPetToPlayerPacket handles loaded entities, cross-dimension
-                // lookups, unloaded-chunk force-loading, and ride-swap on its own.
-                if (nbt.getBoolean("Recalled")) {
-                    RecallPetPacket.handle(new RecallPetPacket(packet.petUuid), ctx);
+                if (nbt.getBoolean("Recalled") || false) {
+                    RecallPetPacket.handle(new RecallPetPacket(packet.petUuid), context);
                 } else {
-                    TeleportPetToPlayerPacket.handle(new TeleportPetToPlayerPacket(packet.petUuid), ctx);
+                    TeleportPetToPlayerPacket.handle(new TeleportPetToPlayerPacket(packet.petUuid), context);
                 }
             } catch (Exception e) {
                 trulybestfriends.LOGGER.error("Failed to summon pet {} for {}: {}",
                         packet.petUuid, player.getGameProfile().getName(), e.getMessage());
             }
         });
-        ctx.setPacketHandled(true);
     }
 }

@@ -1,54 +1,48 @@
 package com.whidte.trulybestfriends.network;
 
-import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
-import com.whidte.trulybestfriends.network.PacketContext;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.phys.Vec3;
 
-import java.util.function.Supplier;
+import java.util.UUID;
 
-/** Client requests teleport to pet's last known position. Server validates permissions and dimension. */
-public class TeleportToPetPacket {
-    private final String dimKey;
-    private final double x, y, z;
+/** 客户端请求传送到宠物最后已知的位置。 */
+public record TeleportToPetPacket(String dimKey, double x, double y, double z, UUID subLevelId)
+        implements CustomPacketPayload {
+    public static final Type<TeleportToPetPacket> TYPE = PacketSupport.type("teleport_to_pet");
+    public static final StreamCodec<FriendlyByteBuf, TeleportToPetPacket> STREAM_CODEC = StreamCodec.of(
+            (buf, packet) -> {
+                buf.writeUtf(packet.dimKey);
+                buf.writeDouble(packet.x);
+                buf.writeDouble(packet.y);
+                buf.writeDouble(packet.z);
+                buf.writeBoolean(packet.subLevelId != null);
+                if (packet.subLevelId != null) buf.writeUUID(packet.subLevelId);
+            },
+            buf -> new TeleportToPetPacket(buf.readUtf(), buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                    buf.readBoolean() ? buf.readUUID() : null));
 
-    public TeleportToPetPacket(String dimKey, double x, double y, double z) {
-        this.dimKey = dimKey;
-        this.x = x;
-        this.y = y;
-        this.z = z;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
-    public static void encode(TeleportToPetPacket packet, FriendlyByteBuf buf) {
-        buf.writeUtf(packet.dimKey);
-        buf.writeDouble(packet.x);
-        buf.writeDouble(packet.y);
-        buf.writeDouble(packet.z);
-    }
-
-    public static TeleportToPetPacket decode(FriendlyByteBuf buf) {
-        return new TeleportToPetPacket(buf.readUtf(), buf.readDouble(), buf.readDouble(), buf.readDouble());
-    }
-
-    public static void handle(TeleportToPetPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
-
-            // Only OP (level >= 2) in creative mode can teleport
+    public static void handle(TeleportToPetPacket packet, PacketContext context) {
+        PacketSupport.onServer(context, player -> {
             if (!player.hasPermissions(2) || !player.isCreative()) return;
-
-            // Resolve the dimension
+            if (!Double.isFinite(packet.x) || !Double.isFinite(packet.y) || !Double.isFinite(packet.z)) return;
             ServerLevel targetLevel = PetIOUtil.getLevel(player.server, packet.dimKey);
-            if (targetLevel == null) return; // unknown dimension
+            if (targetLevel == null) return;
 
-            // Teleport
-            player.teleportTo(targetLevel, packet.x, packet.y, packet.z, player.getYRot(), player.getXRot());
-            player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT,
-                    net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
+            double targetX = packet.x, targetY = packet.y, targetZ = packet.z;
+            if (!Double.isFinite(targetX) || !Double.isFinite(targetY) || !Double.isFinite(targetZ)) return;
+
+            player.teleportTo(targetLevel, targetX, targetY, targetZ, player.getYRot(), player.getXRot());
+            player.playNotifySound(SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.5f, 1.0f);
         });
-        ctx.setPacketHandled(true);
     }
 }

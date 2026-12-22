@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
-/** Pure NBT operations for entities force-tracked by /tbf load master. */
+/** 对由 /tbf load master 强制追踪的实体进行纯 NBT 操作。 */
 final class ForcedTrackingWhitelist {
     static final String KEY = "TBF_ForcedTrackingWhitelist";
 
@@ -49,11 +49,7 @@ final class ForcedTrackingWhitelist {
         CompoundTag whitelist = indexTag.getCompound(KEY);
         String entityKey = entityUUID.toString();
         if (!whitelist.contains(entityKey, Tag.TAG_STRING)) return null;
-        try {
-            return UUID.fromString(whitelist.getString(entityKey));
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
+        return TbfOwnerTag.parse(whitelist.getString(entityKey));
     }
 
     static Map<UUID, UUID> readAll(CompoundTag indexTag) {
@@ -61,10 +57,9 @@ final class ForcedTrackingWhitelist {
         CompoundTag whitelist = indexTag.getCompound(KEY);
         for (String entityKey : whitelist.getAllKeys()) {
             if (!whitelist.contains(entityKey, Tag.TAG_STRING)) continue;
-            try {
-                entries.put(UUID.fromString(entityKey), UUID.fromString(whitelist.getString(entityKey)));
-            } catch (IllegalArgumentException ignored) {
-            }
+            UUID entityUuid = TbfOwnerTag.parse(entityKey);
+            UUID ownerUuid = TbfOwnerTag.parse(whitelist.getString(entityKey));
+            if (entityUuid != null && ownerUuid != null) entries.put(entityUuid, ownerUuid);
         }
         return entries;
     }

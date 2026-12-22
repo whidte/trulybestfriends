@@ -1,17 +1,20 @@
 package com.whidte.trulybestfriends.network;
 
 import net.minecraft.network.FriendlyByteBuf;
-import com.whidte.trulybestfriends.network.PacketContext;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 import java.util.UUID;
-import java.util.function.Supplier;
 
-/** Teleports a released pet normally without attempting a ride swap. */
-public class DirectTeleportPetToPlayerPacket {
-    private final UUID petUuid;
+/** 以常规方式传送一只已释放的宠物，不尝试骑乘交换。 */
+public record DirectTeleportPetToPlayerPacket(UUID petUuid) implements CustomPacketPayload {
+    public static final Type<DirectTeleportPetToPlayerPacket> TYPE = PacketSupport.type("direct_teleport_pet_to_player");
+    public static final StreamCodec<FriendlyByteBuf, DirectTeleportPetToPlayerPacket> STREAM_CODEC =
+            PacketSupport.uuidCodec(DirectTeleportPetToPlayerPacket::petUuid, DirectTeleportPetToPlayerPacket::new);
 
-    public DirectTeleportPetToPlayerPacket(UUID petUuid) {
-        this.petUuid = petUuid;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
     public static void encode(DirectTeleportPetToPlayerPacket packet, FriendlyByteBuf buf) {
@@ -22,11 +25,7 @@ public class DirectTeleportPetToPlayerPacket {
         return new DirectTeleportPetToPlayerPacket(buf.readUUID());
     }
 
-    UUID petUuid() {
-        return petUuid;
-    }
-
-    public static void handle(DirectTeleportPetToPlayerPacket packet, PacketContext ctx) {
-        TeleportPetToPlayerPacket.handleWithoutRideSwap(packet.petUuid, ctx);
+    public static void handle(DirectTeleportPetToPlayerPacket packet, PacketContext context) {
+        TeleportPetToPlayerPacket.handleWithoutRideSwap(packet.petUuid, context);
     }
 }

@@ -7,19 +7,16 @@ import net.minecraft.nbt.Tag;
 
 import java.util.UUID;
 
-/** Pure NBT operations for the persistent pet-index blacklist. */
+/** 对持久化宠物索引黑名单进行纯 NBT 操作。 */
 final class PetIndexBlacklist {
     static final String KEY = "TBF_BlacklistedUUIDs";
 
     private PetIndexBlacklist() {}
 
     static boolean add(CompoundTag indexTag, UUID petUUID) {
+        if (contains(indexTag, petUUID)) return false;
         ListTag blacklist = indexTag.getList(KEY, Tag.TAG_STRING);
-        String uuid = petUUID.toString();
-        for (int i = 0; i < blacklist.size(); i++) {
-            if (uuid.equals(blacklist.getString(i))) return false;
-        }
-        blacklist.add(StringTag.valueOf(uuid));
+        blacklist.add(StringTag.valueOf(petUUID.toString()));
         indexTag.put(KEY, blacklist);
         return true;
     }

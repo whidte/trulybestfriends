@@ -5,10 +5,10 @@ import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import org.jetbrains.annotations.NotNull;
 
-import static com.whidte.trulybestfriends.tab.TrulyConstants.RECIPE_BOOK_TEXTURE;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.SEARCH_ICON;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.SEARCH_TOGGLE_SIZE;
 
-/** Toggles the shared list control between species filtering and name search. */
+/** 在物种筛选和名称搜索之间切换共用列表控件。 */
 final class SearchModeButton extends AbstractButton {
     private final TrulyScreen screen;
 
@@ -30,8 +30,7 @@ final class SearchModeButton extends AbstractButton {
 
     @Override
     protected void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.blit(RECIPE_BOOK_TEXTURE, getX(), getY(), 11, 15,
-                SEARCH_TOGGLE_SIZE, SEARCH_TOGGLE_SIZE, 256, 256);
+        graphics.blitSprite(SEARCH_ICON, getX(), getY(), getWidth(), getHeight());
     }
 
     @Override

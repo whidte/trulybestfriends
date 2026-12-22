@@ -1,17 +1,20 @@
 package com.whidte.trulybestfriends.network;
 
 import net.minecraft.network.FriendlyByteBuf;
-import com.whidte.trulybestfriends.network.PacketContext;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 import java.util.UUID;
-import java.util.function.Supplier;
 
-/** Releases a recalled pet without attempting a ride swap. */
-public class ReleaseRecalledPetPacket {
-    private final UUID petUuid;
+/** 释放一只已收回的宠物，不尝试骑乘交换。 */
+public record ReleaseRecalledPetPacket(UUID petUuid) implements CustomPacketPayload {
+    public static final Type<ReleaseRecalledPetPacket> TYPE = PacketSupport.type("release_recalled_pet");
+    public static final StreamCodec<FriendlyByteBuf, ReleaseRecalledPetPacket> STREAM_CODEC =
+            PacketSupport.uuidCodec(ReleaseRecalledPetPacket::petUuid, ReleaseRecalledPetPacket::new);
 
-    public ReleaseRecalledPetPacket(UUID petUuid) {
-        this.petUuid = petUuid;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
     public static void encode(ReleaseRecalledPetPacket packet, FriendlyByteBuf buf) {
@@ -22,11 +25,7 @@ public class ReleaseRecalledPetPacket {
         return new ReleaseRecalledPetPacket(buf.readUUID());
     }
 
-    UUID petUuid() {
-        return petUuid;
-    }
-
-    public static void handle(ReleaseRecalledPetPacket packet, PacketContext ctx) {
-        RecallPetPacket.handleWithoutRideSwap(packet.petUuid, ctx);
+    public static void handle(ReleaseRecalledPetPacket packet, PacketContext context) {
+        RecallPetPacket.handleWithoutRideSwap(packet.petUuid, context);
     }
 }

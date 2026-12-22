@@ -2,52 +2,53 @@ package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.trulybestfriends;
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.TbfOwnerTag;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.DoubleTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import com.whidte.trulybestfriends.network.PacketContext;
-import net.minecraft.core.registries.BuiltInRegistries;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
 
 /**
- * Client → Server: requests pet data.
+ * 客户端 → 服务端：请求宠物数据。
  *
- * Two request modes:
- *  - REQUEST_FULL_LIST: client just opened the UI (or wants a refresh), server
- *                       replies with a SyncPetDataPacket.fullList containing all pets.
- *  - REQUEST_SELECTED:  client wants the latest NBT for a specific pet (selected),
- *                       server replies with SyncPetDataPacket.update or .delete.
+ * 两种请求模式：
+ * - REQUEST_FULL_LIST：客户端刚打开界面（或想要刷新），服务端
+ * 回以包含全部宠物的 SyncPetDataPacket.fullList。
+ * - REQUEST_SELECTED： 客户端想要某个特定宠物（当前选中）的最新 NBT，
+ * 服务端回以 SyncPetDataPacket.update 或 .delete。
  *
- * This packet is the replacement for client-side disk reads in PetDataLoader and
- * TrulyScreen.refreshSelectedFromDisk.
+ * 此数据包是 PetDataLoader 与
+ * TrulyScreen.refreshSelectedFromDisk 中客户端磁盘读取的替代品。
  */
-public class RequestPetDataPacket {
+public record RequestPetDataPacket(int mode, UUID petUuid) implements CustomPacketPayload {
+    public static final Type<RequestPetDataPacket> TYPE = PacketSupport.type("request_pet_data");
+    public static final StreamCodec<FriendlyByteBuf, RequestPetDataPacket> STREAM_CODEC = StreamCodec
+            .of((buf, packet) -> encode(packet, buf), RequestPetDataPacket::decode);
+
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
+    }
+
     public static final int REQUEST_FULL_LIST = 0;
     public static final int REQUEST_SELECTED = 1;
-
-    private final int mode;
-    private final UUID petUuid;  // only for REQUEST_SELECTED
-
-    public RequestPetDataPacket(int mode, UUID petUuid) {
-        this.mode = mode;
-        this.petUuid = petUuid;
-    }
 
     public static RequestPetDataPacket requestFullList() {
         return new RequestPetDataPacket(REQUEST_FULL_LIST, null);
@@ -71,46 +72,43 @@ public class RequestPetDataPacket {
                 : requestFullList();
     }
 
-    public static void handle(RequestPetDataPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
-
+    public static void handle(RequestPetDataPacket packet, PacketContext context) {
+        PacketSupport.onServer(context, player -> {
             Path petDir = PetIOUtil.getOwnerDir(player);
 
             if (packet.mode == REQUEST_FULL_LIST) {
                 trulybestfriends.flushPendingPetSaves(player.getUUID());
                 ListTag list = new ListTag();
                 Map<UUID, CompoundTag> sentSnapshot = new HashMap<>();
+                // 同一轮已解析的原始快照，供存在性探测复用，避免重复读盘。
+                Map<UUID, CompoundTag> storedSnapshot = new HashMap<>();
                 Set<UUID> rideablePetUuids = trulybestfriends.getRideablePetUUIDs(player.serverLevel());
+                Set<UUID> carriedGolems = null;
+                Map<String, Integer> reviveItemCountCache = new HashMap<>();
                 if (petDir.toFile().exists()) {
-                    File[] files = petDir.toFile().listFiles((d, n) -> PetIOUtil.isPetDataFileName(n));
-                    if (files != null) {
-                        int limit = Math.max(1, Config.maxPets);
-                        for (File f : files) {
-                            if (list.size() >= limit) break;
-                            try {
-                                CompoundTag storedNbt = NbtFileIO.readCompressed(f);
-                                String uuidStr = f.getName().replace(".nbt", "");
-                                UUID uuid = UUID.fromString(uuidStr);
-                                CompoundTag replyNbt = toClientNbt(storedNbt);
-                                // Stored-dead pets intentionally have no world entity.
-                                // Only an unloaded living pet is considered lost.
-                                replyNbt.putBoolean("Lost",
-                                        shouldMarkLost(storedNbt, isPetLoaded(player, uuid)));
-                                // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
-                                trulybestfriends.injectDeathTimeIntoNbt(uuid, replyNbt);
-                                PetHealingManager.decorateClientNbt(
-                                        player.server, player.getUUID(), uuid, storedNbt, replyNbt);
-                                replyNbt.putBoolean("Rideable", rideablePetUuids.contains(uuid));
-                                CompoundTag entry = new CompoundTag();
-                                entry.putUUID("UUID", uuid);
-                                entry.put("NBT", replyNbt);
-                                list.add(entry);
-                                sentSnapshot.put(uuid, replyNbt);
-                            } catch (Exception e) {
-                                trulybestfriends.LOGGER.error("Failed to read pet file: {}", f, e);
-                            }
+                    int limit = Math.max(1, Config.maxPets);
+                    for (File f : PetIOUtil.listPetFiles(petDir)) {
+                        if (list.size() >= limit)
+                            break;
+                        try {
+                            CompoundTag storedNbt = NbtFileIO.readCompressed(f);
+                            UUID uuid = PetIOUtil.uuidFromPetFile(f);
+                            CompoundTag replyNbt = toClientNbt(storedNbt);
+                            boolean recalled = storedNbt.getBoolean("Recalled");
+                            boolean dead = PetDeathState.isDeadSnapshot(storedNbt);
+                            // 已收回或已存储死亡的宠物按设计没有世界实体，跳过全维度查询。
+                            boolean petLoaded = !recalled && !dead && isPetLoaded(player, uuid);
+                            boolean carriedItemForm = false;
+                            decorateClientStatus(player, uuid, storedNbt, replyNbt, petLoaded, dead,
+                                    carriedItemForm, rideablePetUuids.contains(uuid), reviveItemCountCache);
+                            CompoundTag entry = new CompoundTag();
+                            entry.putUUID("UUID", uuid);
+                            entry.put("NBT", replyNbt);
+                            list.add(entry);
+                            sentSnapshot.put(uuid, replyNbt);
+                            storedSnapshot.put(uuid, storedNbt);
+                        } catch (Exception e) {
+                            trulybestfriends.LOGGER.error("Failed to read pet file: {}", f, e);
                         }
                     }
                 }
@@ -118,36 +116,20 @@ public class RequestPetDataPacket {
                 for (SyncPetDataPacket reply : SyncPetDataPacket.fullListBatches(list)) {
                     SyncPetDataPacket.sendToPlayer(player, reply);
                 }
+                PetPresenceProbe.requestFor(player, storedSnapshot);
             } else {
                 File nbtFile = petDir.resolve(packet.petUuid + ".nbt").toFile();
                 if (!nbtFile.exists()) {
-                    PetSyncTracker.forgetPet(player.getUUID(), packet.petUuid);
-                    SyncPetDataPacket reply = SyncPetDataPacket.delete(packet.petUuid);
-                    SyncPetDataPacket.sendToPlayer(player, reply);
+                    SyncPetDataPacket.forgetAndDelete(player, packet.petUuid);
                     return;
                 }
-
                 try {
-                    CompoundTag storedNbt = NbtFileIO.readCompressed(nbtFile);
-                    CompoundTag liveNbt = getLoadedPetNbt(player, packet.petUuid, storedNbt);
-                    CompoundTag replyNbt = liveNbt != null ? liveNbt : toClientNbt(storedNbt);
-                    // Explicit false clears stale client state because updates merge keys.
-                    replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, liveNbt != null));
-                    // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
-                    trulybestfriends.injectDeathTimeIntoNbt(packet.petUuid, replyNbt);
-                    PetHealingManager.decorateClientNbt(
-                            player.server, player.getUUID(), packet.petUuid, storedNbt, replyNbt);
-                    decorateRideableState(player, packet.petUuid, replyNbt);
-                    if (PetSyncTracker.shouldSendUpdate(player.getUUID(), packet.petUuid, replyNbt)) {
-                        SyncPetDataPacket reply = SyncPetDataPacket.update(packet.petUuid, replyNbt);
-                        SyncPetDataPacket.sendToPlayer(player, reply);
-                    }
+                    syncStoredPetToPlayer(player, packet.petUuid, NbtFileIO.readCompressed(nbtFile));
                 } catch (Exception e) {
                     trulybestfriends.LOGGER.error("Failed to read pet file for {}: {}", packet.petUuid, e.getMessage());
                 }
             }
         });
-        ctx.setPacketHandled(true);
     }
 
     private static CompoundTag getLoadedPetNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
@@ -155,63 +137,107 @@ public class RequestPetDataPacket {
         if (shoulderNbt != null) {
             CompoundTag nbt = toClientNbt(shoulderNbt);
             preserveStoredUiFields(storedNbt, nbt);
-            nbt.putString("OwnerUUID", player.getUUID().toString());
+            TbfOwnerTag.write(nbt, player.getUUID());
             String typeKey = shoulderNbt.getString("id");
-            if (!typeKey.isEmpty()) nbt.putString("EntityType", typeKey);
+            if (!typeKey.isEmpty())
+                nbt.putString("EntityType", typeKey);
             nbt.putString("Dimension", player.serverLevel().dimension().location().toString());
             return nbt;
         }
 
-        ServerLevel storedLevel = getStoredLevel(player, storedNbt);
-        CompoundTag nbt = storedLevel != null ? getLoadedPetNbtFromLevel(player, petUuid, storedLevel, storedNbt) : null;
-        if (nbt != null) return nbt;
+        ServerLevel storedLevel = PetIOUtil.getLevel(player.server, storedNbt.getString("Dimension"));
+        CompoundTag nbt = storedLevel != null ? getLoadedPetNbtFromLevel(player, petUuid, storedLevel, storedNbt)
+                : null;
+        if (nbt != null)
+            return nbt;
 
         for (ServerLevel level : player.server.getAllLevels()) {
-            if (level == storedLevel) continue;
+            if (level == storedLevel)
+                continue;
             nbt = getLoadedPetNbtFromLevel(player, petUuid, level, storedNbt);
-            if (nbt != null) return nbt;
+            if (nbt != null)
+                return nbt;
         }
         return null;
     }
 
-    static CompoundTag createUpdateNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
-        CompoundTag liveNbt = getLoadedPetNbt(player, petUuid, storedNbt);
+    public static CompoundTag createUpdateNbt(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
+        boolean recalled = storedNbt.getBoolean("Recalled");
+        boolean dead = PetDeathState.isDeadSnapshot(storedNbt);
+        CompoundTag liveNbt = (recalled || dead) ? null : getLoadedPetNbt(player, petUuid, storedNbt);
         CompoundTag replyNbt = liveNbt != null ? liveNbt : toClientNbt(storedNbt);
-        replyNbt.putBoolean("Lost", shouldMarkLost(storedNbt, liveNbt != null));
-        trulybestfriends.injectDeathTimeIntoNbt(petUuid, replyNbt);
-        PetHealingManager.decorateClientNbt(
-                player.server, player.getUUID(), petUuid, storedNbt, replyNbt);
-        decorateRideableState(player, petUuid, replyNbt);
+        boolean loaded = liveNbt != null;
+        boolean carriedItemForm = false;
+        decorateClientStatus(player, petUuid, storedNbt, replyNbt, loaded, dead, carriedItemForm,
+                trulybestfriends.isPetRideable(player.serverLevel(), petUuid), null);
         return replyNbt;
     }
 
-    private static void decorateRideableState(ServerPlayer player, UUID petUuid, CompoundTag nbt) {
-        nbt.putBoolean("Rideable", trulybestfriends.isPetRideable(player.serverLevel(), petUuid));
+    private static void decorateClientStatus(ServerPlayer player, UUID petUuid, CompoundTag storedNbt,
+                                             CompoundTag replyNbt, boolean loaded, boolean dead,
+                                             boolean carriedItemForm, boolean rideable,
+                                             @Nullable Map<String, Integer> reviveItemCountCache) {
+        replyNbt.putBoolean("Lost", !carriedItemForm && shouldMarkLost(storedNbt, loaded));
+        // 注入内存中的死亡时刻（不写盘），供客户端计算复活冷却
+        trulybestfriends.injectDeathTimeIntoNbt(petUuid, replyNbt);
+        if (dead) {
+            replyNbt.putBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG,
+                    RevivePetPacket.hasReviveItems(player, storedNbt, reviveItemCountCache));
+        }
+        PetHealingManager.decorateClientNbt(
+                player.server, player.getUUID(), petUuid, storedNbt, replyNbt, loaded);
+        replyNbt.putBoolean("Rideable", rideable);
     }
 
+    public static void syncStoredPetToPlayer(ServerPlayer player, UUID petUuid) {
+        File file = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile();
+        if (!file.exists())
+            return;
+        try {
+            syncStoredPetToPlayer(player, petUuid, NbtFileIO.readCompressed(file));
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** 复用调用方已持有的 {@code storedNbt} 同步给客户端，避免刚写盘后立刻重读。 */
+    public static void syncStoredPetToPlayer(ServerPlayer player, UUID petUuid, CompoundTag storedNbt) {
+        if (player == null || petUuid == null || storedNbt == null)
+            return;
+        CompoundTag reply = createUpdateNbt(player, petUuid, storedNbt);
+        if (PetSyncTracker.shouldSendUpdate(player.getUUID(), petUuid, reply)) {
+            SyncPetDataPacket.sendToPlayer(player, SyncPetDataPacket.update(petUuid, reply));
+        }
+    }
+
+    /**
+     * 外部模组兼容契约入口（如 Echo-Warrior 的 TbfLostStateMixin 以无描述符方式注入此 2 参静态方法）。
+     * 请勿新增同名重载或绕过此入口。
+     */
     static boolean shouldMarkLost(CompoundTag storedNbt, boolean loaded) {
-        return !loaded && !PetDeathState.isDeadSnapshot(storedNbt);
+        return !loaded
+                && !PetDeathState.isDeadSnapshot(storedNbt)
+                && !false;
     }
 
-    /** Checks whether a pet entity is currently loaded and owned by the player
-     *  in any server level.  Used to set the "Lost" flag in full-list snapshots
-     *  without the overhead of building the full GUI NBT. */
+    /**
+     * 检查某个宠物实体当前是否已加载且归属于该玩家
+     * （在任意服务端世界中）。用于在完整列表快照中设置 "Lost" 标志，
+     * 而无需构建完整界面 NBT 的开销。
+     */
     private static boolean isPetLoaded(ServerPlayer player, UUID petUuid) {
-        if (PetIOUtil.getShoulderEntity(player, petUuid) != null) return true;
-        return PetIOUtil.findEntity(player.server, petUuid, entity ->
-                entity instanceof OwnableEntity ownable
-                        && player.getUUID().equals(ownable.getOwnerUUID())) != null;
+        if (PetIOUtil.getShoulderEntity(player, petUuid) != null)
+            return true;
+        Entity cached = trulybestfriends.findLoadedTrackedPet(player.server, petUuid);
+        if (cached != null)
+            return trulybestfriends.isOwnedBy(cached, player.getUUID());
+        return PetIOUtil.findEntity(player.server, petUuid,
+                entity -> trulybestfriends.isOwnedBy(entity, player.getUUID())) != null;
     }
 
-    private static ServerLevel getStoredLevel(ServerPlayer player, CompoundTag storedNbt) {
-        return PetIOUtil.getLevel(player.server, storedNbt.getString("Dimension"));
-    }
-
-    private static CompoundTag getLoadedPetNbtFromLevel(ServerPlayer player, UUID petUuid, ServerLevel level, CompoundTag storedNbt) {
+    private static CompoundTag getLoadedPetNbtFromLevel(ServerPlayer player, UUID petUuid, ServerLevel level,
+            CompoundTag storedNbt) {
         Entity entity = level.getEntity(petUuid);
-        if (entity == null
-                || !(entity instanceof OwnableEntity ownable)
-                || !player.getUUID().equals(ownable.getOwnerUUID())) {
+        if (entity == null || !trulybestfriends.isOwnedBy(entity, player.getUUID())) {
             return null;
         }
 
@@ -222,41 +248,35 @@ public class RequestPetDataPacket {
 
     private static CompoundTag toClientNbt(Entity entity, ServerLevel level, CompoundTag storedNbt) {
         CompoundTag nbt = toClientNbt(storedNbt);
-        // Prefer live CustomName over stale disk value (pet may have been renamed
-        // since the last save, or disk NBT may predate tracking).
+        // 优先使用实时的 CustomName，而非过期的磁盘值（宠物可能自上次保存以来
+        // 已被重命名，或磁盘 NBT 早于追踪开始）。
         if (entity.hasCustomName()) {
-            nbt.putString("CustomName", Component.Serializer.toJson(entity.getCustomName()));
+            nbt.putString("CustomName", Component.Serializer.toJson(entity.getCustomName(), entity.registryAccess()));
         } else {
             nbt.remove("CustomName");
         }
-        nbt.putString("OwnerUUID", storedNbt.getString("OwnerUUID"));
+        // 把 TBF 记录的主人带到客户端界面，使用 TBF 自己的键，读取新
+        // 键或重命名前快照的旧字符串。
+        nbt.putString(TbfOwnerTag.KEY, TbfOwnerTag.readString(storedNbt));
         nbt.putString("EntityType", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
         nbt.putString("Dimension", level.dimension().location().toString());
 
-        ListTag pos = new ListTag();
-        pos.add(DoubleTag.valueOf(entity.getX()));
-        pos.add(DoubleTag.valueOf(entity.getY()));
-        pos.add(DoubleTag.valueOf(entity.getZ()));
-        nbt.put("Pos", pos);
+        PetIOUtil.writePosList(nbt, entity.getX(), entity.getY(), entity.getZ());
 
         if (entity instanceof LivingEntity living) {
             nbt.putFloat("Health", living.getHealth());
             nbt.putFloat("MaxHealth", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
-            CompoundTag maxHealth = new CompoundTag();
-            maxHealth.putString("Name", "minecraft:generic.max_health");
-            maxHealth.putFloat("Base", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
-            ListTag attributes = new ListTag();
-            attributes.add(maxHealth);
-            nbt.put("Attributes", attributes);
+            nbt.put("attributes", living.getAttributes().save());
+            PetEntitySnapshot.writeAttributeSnapshot(living, nbt);
         }
         return nbt;
     }
 
     static CompoundTag toClientNbt(CompoundTag source) {
         CompoundTag nbt = source.copy();
-        // Entity trees and stored inventory contents are not needed to render or
-        // manage the tracked pet. Keep visual equipment fields such as ArmorItem,
-        // ArmorItems, HandItems, and SaddleItem intact for the GUI preview.
+        // 渲染或管理被追踪的宠物并不需要实体树和存储的背包内容。
+        // 保留 ArmorItem、ArmorItems、HandItems 和 SaddleItem 等
+        // 视觉装备字段，以供界面预览。
         nbt.remove("Passengers");
         nbt.remove("Items");
         nbt.remove("Inventory");
@@ -273,6 +293,11 @@ public class RequestPetDataPacket {
         }
         if (storedNbt.getBoolean("Recalled")) {
             nbt.putBoolean("Recalled", true);
+        }
+        // 注册时间只存在于宠物文件里，实时实体 NBT 不会带，
+        // 因此从肩上实体拼装客户端 NBT 时需要单独补上，否则列表按注册时间排序时会丢失依据。
+        if (storedNbt.contains(PetIOUtil.REGISTERED_AT_KEY)) {
+            nbt.putLong(PetIOUtil.REGISTERED_AT_KEY, storedNbt.getLong(PetIOUtil.REGISTERED_AT_KEY));
         }
     }
 }

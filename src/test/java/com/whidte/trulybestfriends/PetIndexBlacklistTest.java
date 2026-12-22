@@ -19,7 +19,7 @@ public final class PetIndexBlacklistTest {
         require(!PetIndexBlacklist.add(index, blocked), "duplicate UUID was added");
         require("preserved".equals(index.getCompound("Player").getString("Marker")),
                 "adding a blacklist entry damaged existing pet-index data");
-        require(index.getList(PetIndexBlacklist.KEY, 8).size() == 1,
+        require(index.getList("TBF_BlacklistedUUIDs", 8).size() == 1,
                 "blacklist did not persist as one UUID string");
 
         UUID forcedPet = UUID.randomUUID();

@@ -3,12 +3,12 @@ package com.whidte.trulybestfriends.network;
 import com.mojang.logging.LogUtils;
 import io.netty.buffer.Unpooled;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.FabricPacket;
-import net.fabricmc.fabric.api.networking.v1.PacketSender;
-import net.fabricmc.fabric.api.networking.v1.PacketType;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -19,11 +19,15 @@ import java.util.Map;
  * Fabric replacement for Forge's {@code SimpleChannel}: a single bidirectional
  * channel that multiplexes all packet types by a VarInt id, mirroring the
  * original {@code trulybestfriends.CHANNEL} contract.
+ *
+ * Uses the payload-based networking API introduced alongside 1.20.5
+ * ({@link CustomPacketPayload} + {@link StreamCodec}) which replaced the
+ * removed {@code FabricPacket}/{@code PacketType} API.
  */
 public final class TrulyNetwork {
     public static final String PROTOCOL_VERSION = "5";
     public static final ResourceLocation ID =
-            new ResourceLocation("trulybestfriends", "main");
+            ResourceLocation.fromNamespaceAndPath("trulybestfriends", "main");
 
     private static final Map<Integer, PacketTypeEntry<?>> TYPES = new HashMap<>();
     private static final Map<Integer, PacketTypeEntry<?>> SERVER_BOUND = new HashMap<>();
@@ -31,29 +35,26 @@ public final class TrulyNetwork {
     private static final Map<Class<?>, Integer> IDS_BY_CLASS = new HashMap<>();
 
     /** Serverbound wire envelope. */
-    public static final class TrulyServerboundPayload implements FabricPacket {
-        private static final PacketType<TrulyServerboundPayload> TYPE =
-                PacketType.create(ID, TrulyServerboundPayload::read);
-        private final int id;
-        private final byte[] data;
-
-        private TrulyServerboundPayload(int id, byte[] data) {
-            this.id = id;
-            this.data = data;
-        }
+    public record TrulyServerboundPayload(int id, byte[] data) implements CustomPacketPayload {
+        public static final ResourceLocation PAYLOAD_ID =
+                ResourceLocation.fromNamespaceAndPath("trulybestfriends", "main_serverbound");
+        public static final CustomPacketPayload.Type<TrulyServerboundPayload> TYPE =
+                new CustomPacketPayload.Type<>(PAYLOAD_ID);
+        public static final StreamCodec<FriendlyByteBuf, TrulyServerboundPayload> CODEC =
+                StreamCodec.ofMember(TrulyServerboundPayload::writeRaw, TrulyServerboundPayload::read);
 
         public static TrulyServerboundPayload read(FriendlyByteBuf buf) {
             return new TrulyServerboundPayload(buf.readVarInt(), buf.readByteArray());
         }
 
-        @Override
-        public void write(FriendlyByteBuf buf) {
+        /** Raw wire format: VarInt id followed by the payload bytes. */
+        public void writeRaw(FriendlyByteBuf buf) {
             buf.writeVarInt(id);
             buf.writeByteArray(data);
         }
 
         @Override
-        public PacketType<?> getType() {
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
             return TYPE;
         }
 
@@ -64,29 +65,26 @@ public final class TrulyNetwork {
     }
 
     /** Clientbound wire envelope. */
-    public static final class TrulyClientboundPayload implements FabricPacket {
-        private static final PacketType<TrulyClientboundPayload> TYPE =
-                PacketType.create(ID, TrulyClientboundPayload::read);
-        private final int id;
-        private final byte[] data;
-
-        private TrulyClientboundPayload(int id, byte[] data) {
-            this.id = id;
-            this.data = data;
-        }
+    public record TrulyClientboundPayload(int id, byte[] data) implements CustomPacketPayload {
+        public static final ResourceLocation PAYLOAD_ID =
+                ResourceLocation.fromNamespaceAndPath("trulybestfriends", "main_clientbound");
+        public static final CustomPacketPayload.Type<TrulyClientboundPayload> TYPE =
+                new CustomPacketPayload.Type<>(PAYLOAD_ID);
+        public static final StreamCodec<FriendlyByteBuf, TrulyClientboundPayload> CODEC =
+                StreamCodec.ofMember(TrulyClientboundPayload::writeRaw, TrulyClientboundPayload::read);
 
         public static TrulyClientboundPayload read(FriendlyByteBuf buf) {
             return new TrulyClientboundPayload(buf.readVarInt(), buf.readByteArray());
         }
 
-        @Override
-        public void write(FriendlyByteBuf buf) {
+        /** Raw wire format: VarInt id followed by the payload bytes. */
+        public void writeRaw(FriendlyByteBuf buf) {
             buf.writeVarInt(id);
             buf.writeByteArray(data);
         }
 
         @Override
-        public PacketType<?> getType() {
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
             return TYPE;
         }
 
@@ -109,8 +107,8 @@ public final class TrulyNetwork {
     }
 
     private static final class PacketTypeEntry<T> {
-        private final Encoder<T> encoder;
-        private final Decoder<T> decoder;
+        final Encoder<T> encoder;
+        final Decoder<T> decoder;
         private PacketHandler<T> serverHandler;
         private PacketHandler<T> clientHandler;
 
@@ -153,6 +151,19 @@ public final class TrulyNetwork {
         IDS_BY_CLASS.put(type, id);
     }
 
+    /** Registers a client-to-server packet type using a StreamCodec. */
+    public static synchronized <T> void registerServerBound(int id, Class<T> type,
+                                                            StreamCodec<FriendlyByteBuf, T> codec,
+                                                            PacketHandler<T> handler) {
+        registerServerBound(id, type, (packet, buf) -> codec.encode(buf, packet), codec::decode, handler);
+    }
+
+    /** Registers a server-to-client packet type using a StreamCodec. */
+    public static synchronized <T> void registerClientBound(int id, Class<T> type,
+                                                            StreamCodec<FriendlyByteBuf, T> codec) {
+        registerClientBound(id, type, (packet, buf) -> codec.encode(buf, packet), codec::decode);
+    }
+
     /** Registers a server-to-client packet codec. Its client handler is registered later from the client initializer. */
     public static synchronized <T> void registerClientBound(int id, Class<T> type,
                                                             Encoder<T> encoder, Decoder<T> decoder) {
@@ -169,20 +180,31 @@ public final class TrulyNetwork {
         if (entry != null) entry.clientHandler = handler;
     }
 
+    /**
+     * Registers both payload codecs. Must run on both physical sides before any
+     * packet is sent: the C2S codec is needed to decode serverbound packets, and
+     * the S2C codec is needed to encode clientbound ones (also on the server).
+     */
+    public static void initCommon() {
+        PayloadTypeRegistry.playC2S().register(TrulyServerboundPayload.TYPE, TrulyServerboundPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(TrulyClientboundPayload.TYPE, TrulyClientboundPayload.CODEC);
+    }
+
     /** Registers the server receiver. Called from the common initializer. */
     public static void initServer() {
         ServerPlayNetworking.registerGlobalReceiver(
-                TrulyServerboundPayload.TYPE, TrulyNetwork::receiveServer);
+                TrulyServerboundPayload.TYPE, (payload, context) ->
+                        receiveServer(payload, context.player()));
     }
 
     /** Registers the client receiver. Called from the client initializer. */
     public static void initClient() {
         ClientPlayNetworking.registerGlobalReceiver(
-                TrulyClientboundPayload.TYPE, TrulyNetwork::receiveClient);
+                TrulyClientboundPayload.TYPE, (payload, context) ->
+                        receiveClient(payload));
     }
 
-    private static void receiveServer(TrulyServerboundPayload payload, ServerPlayer player,
-                                      PacketSender responseSender) {
+    private static void receiveServer(TrulyServerboundPayload payload, ServerPlayer player) {
         FriendlyByteBuf buf = payload.buffer();
         int id = buf.readVarInt();
         PacketTypeEntry<?> type = SERVER_BOUND.get(id);
@@ -193,8 +215,7 @@ public final class TrulyNetwork {
         type.handleServer(buf, player);
     }
 
-    private static void receiveClient(TrulyClientboundPayload payload, LocalPlayer player,
-                                      PacketSender responseSender) {
+    private static void receiveClient(TrulyClientboundPayload payload) {
         FriendlyByteBuf buf = payload.buffer();
         int id = buf.readVarInt();
         PacketTypeEntry<?> type = CLIENT_BOUND.get(id);
@@ -205,36 +226,35 @@ public final class TrulyNetwork {
         type.handleClient(buf);
     }
 
+    /** Client -> Server send. */
+    public static void sendToServer(Object packet) {
+        byte[] bytes = encodePayloadBytes(packet);
+        ClientPlayNetworking.send(new TrulyServerboundPayload(payloadIdOf(packet), bytes));
+    }
+
+    /** Server -> Client send. */
+    public static void sendToClient(ServerPlayer player, Object packet) {
+        byte[] bytes = encodePayloadBytes(packet);
+        ServerPlayNetworking.send(player, new TrulyClientboundPayload(payloadIdOf(packet), bytes));
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static int encodePayload(Object packet, FriendlyByteBuf buf) {
+    private static byte[] encodePayloadBytes(Object packet) {
         Integer id = IDS_BY_CLASS.get(packet.getClass());
         if (id == null) {
             throw new IllegalArgumentException("Unregistered trulybestfriends packet type: "
                     + packet.getClass().getName());
         }
-        buf.writeVarInt(id);
-        PacketTypeEntry type = TYPES.get(id);
-        type.encoder.encode(packet, buf);
-        return id;
-    }
-
-    /** Client -> Server send. */
-    public static void sendToServer(Object packet) {
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            encodePayload(packet, buf);
-            ClientPlayNetworking.send(new TrulyServerboundPayload(payloadIdOf(packet), toBytes(buf)));
-        } finally {
-            buf.release();
-        }
-    }
-
-    /** Server -> Client send. */
-    public static void sendToClient(ServerPlayer player, Object packet) {
-        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
-        try {
-            encodePayload(packet, buf);
-            ServerPlayNetworking.send(player, new TrulyClientboundPayload(payloadIdOf(packet), toBytes(buf)));
+            // Wire contract: data always starts with the multiplexed VarInt id,
+            // which the receivers read back before dispatching to the decoder.
+            buf.writeVarInt(id);
+            PacketTypeEntry type = TYPES.get(id);
+            type.encoder.encode(packet, buf);
+            byte[] bytes = new byte[buf.readableBytes()];
+            buf.getBytes(buf.readerIndex(), bytes);
+            return bytes;
         } finally {
             buf.release();
         }
@@ -247,12 +267,6 @@ public final class TrulyNetwork {
                     + packet.getClass().getName());
         }
         return id;
-    }
-
-    private static byte[] toBytes(FriendlyByteBuf buf) {
-        byte[] bytes = new byte[buf.readableBytes()];
-        buf.getBytes(buf.readerIndex(), bytes);
-        return bytes;
     }
 
     private static int idOf(Object packet) {

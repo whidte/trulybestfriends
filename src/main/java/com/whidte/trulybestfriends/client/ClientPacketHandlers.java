@@ -1,29 +1,31 @@
 package com.whidte.trulybestfriends.client;
 
+import com.whidte.trulybestfriends.network.OpenPetScreenPacket;
 import com.whidte.trulybestfriends.network.PetWarningPacket;
 import com.whidte.trulybestfriends.network.SyncPetDataPacket;
 import com.whidte.trulybestfriends.network.TeamDataPacket;
-import com.whidte.trulybestfriends.network.PacketContext;
 import com.whidte.trulybestfriends.tab.TrulyScreen;
 import com.whidte.trulybestfriends.tab.SummonWheelData;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import com.whidte.trulybestfriends.network.PacketContext;
 
 /**
- * Client-only handlers for server → client packets.
+ * 仅客户端的服务端 → 客户端数据包处理器。
  *
- * <p>This class must never be loaded on a dedicated server: it references
- * {@code net.minecraft.client.*} classes which do not exist there. It is only
- * reached through the client-side packet registrations in
- * {@link ClientEvents#onInitializeClient()}.</p>
+ * <p>本类绝不能加载到专用服务端上：它引用了
+ * {@code net.minecraft.client.*} 类，而这些类在专用服务端并不存在。它只能
+ * 通过
+ * {@link com.whidte.trulybestfriends.trulybestfriends#registerPayloads} 中
+ * 受 dist 保护的 lambda 到达。</p>
  */
 public final class ClientPacketHandlers {
 
     private ClientPacketHandlers() {
     }
 
-    public static void handle(PetWarningPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
+    public static void handle(PetWarningPacket packet, PacketContext context) {
+        context.enqueueWork(() -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.screen instanceof TrulyScreen screen) {
                 Component msg = Component.translatable(switch (packet.getType()) {
@@ -31,18 +33,18 @@ public final class ClientPacketHandlers {
                     case 2 -> "trulybestfriends.teleport.busy_warning";
                     case 3 -> "trulybestfriends.recall.lost_warning";
                     case 4 -> "trulybestfriends.ride_swap.no_space_warning";
+                    case 5 -> "trulybestfriends.delete.failed";
+                    case 6 -> "trulybestfriends.delete.release_failed";
                     default -> "trulybestfriends.teleport.lost_warning";
                 });
                 screen.showWarning(msg, packet.getPetUuid());
             }
         });
-        ctx.setPacketHandled(true);
     }
 
-    public static void handle(SyncPetDataPacket packet, PacketContext ctx) {
-        final SyncPetDataPacket received = packet;
-        ctx.enqueueWork(() -> {
-            SyncPetDataPacket applyPacket = received;
+    public static void handle(SyncPetDataPacket packet, PacketContext context) {
+        context.enqueueWork(() -> {
+            SyncPetDataPacket applyPacket = packet;
             if (applyPacket.getMode() == SyncPetDataPacket.MODE_FRAGMENT) {
                 SyncPetDataPacket complete = SyncPetDataPacket.collectFragment(applyPacket);
                 if (complete == null) return;
@@ -56,11 +58,10 @@ public final class ClientPacketHandlers {
                 TrulyScreen.cacheSyncPacket(applyPacket);
             }
         });
-        ctx.setPacketHandled(true);
     }
 
-    public static void handle(TeamDataPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
+    public static void handle(TeamDataPacket packet, PacketContext context) {
+        context.enqueueWork(() -> {
             Minecraft mc = Minecraft.getInstance();
             SummonWheelData.applyTeamData(packet);
             if (mc.screen instanceof TrulyScreen screen) {
@@ -69,6 +70,18 @@ public final class ClientPacketHandlers {
                 TrulyScreen.cacheTeamData(packet);
             }
         });
-        ctx.setPacketHandled(true);
+    }
+
+    public static void handle(OpenPetScreenPacket packet, PacketContext context) {
+        context.enqueueWork(() -> {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.screen instanceof TrulyScreen screen) {
+                // 标签页已经开着：直接切换选中项，不要重建整个界面。
+                screen.selectPet(packet.getPetUuid());
+            } else {
+                mc.setScreen(new TrulyScreen(
+                        Component.translatable("tab.trulybestfriends.pets"), packet.getPetUuid()));
+            }
+        });
     }
 }

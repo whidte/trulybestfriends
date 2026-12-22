@@ -4,101 +4,69 @@ import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import com.whidte.trulybestfriends.compat.PartEntityCompat;
-import com.whidte.trulybestfriends.network.PacketContext;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
 
-public class RecallPetPacket {
-    private final UUID petUuid;
+public record RecallPetPacket(UUID petUuid) implements CustomPacketPayload {
+    public static final Type<RecallPetPacket> TYPE = PacketSupport.type("recall_pet");
+    public static final StreamCodec<FriendlyByteBuf, RecallPetPacket> STREAM_CODEC = PacketSupport
+            .uuidCodec(RecallPetPacket::petUuid, RecallPetPacket::new);
 
-    public RecallPetPacket(UUID petUuid) {
-        this.petUuid = petUuid;
+    @Override
+    public Type<? extends CustomPacketPayload> type() {
+        return TYPE;
     }
 
-    public static void encode(RecallPetPacket packet, FriendlyByteBuf buf) {
-        buf.writeUUID(packet.petUuid);
+    public static void handle(RecallPetPacket packet, PacketContext context) {
+        handle(packet, context, true);
     }
 
-    public static RecallPetPacket decode(FriendlyByteBuf buf) {
-        return new RecallPetPacket(buf.readUUID());
+    static void handleWithoutRideSwap(UUID petUuid, PacketContext context) {
+        handle(new RecallPetPacket(petUuid), context, false);
     }
 
-    /** Server determines action based on actual world state, not client guess.
-     *  Mirrors TeleportPetToPlayerPacket's strict entity-existence checks:
-     *  searches the pet's stored dimension before falling back to chunk force-load. */
-    public static void handle(RecallPetPacket packet, PacketContext ctx) {
-        handle(packet, ctx, true);
-    }
-
-    static void handleWithoutRideSwap(UUID petUuid, PacketContext ctx) {
-        handle(new RecallPetPacket(petUuid), ctx, false);
-    }
-
-    private static void handle(RecallPetPacket packet, PacketContext ctx,
-                               boolean allowRideSwap) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
+    private static void handle(RecallPetPacket packet, PacketContext context, boolean allowRideSwap) {
+        PacketSupport.onServer(context, player -> {
             ServerLevel playerLevel = player.serverLevel();
 
-            // --- Case 1: pet is alive in player's current dimension ---
+            // 情况 1：宠物存活于玩家当前所在维度
             Entity entity = playerLevel.getEntity(packet.petUuid);
-
-            // Multipart sub-parts (e.g., dragon tail) are never tracked
-            // directly — refuse to recall them to avoid discarding a part
-            // without its parent, which would corrupt the multipart entity.
-            if (PartEntityCompat.isPartEntity(entity)) return;
-
+            if (PartEntityCompat.isPartEntity(entity))
+                return;
             if (entity instanceof LivingEntity living && living.isAlive()) {
-                // If the entity is no longer tracked, its data was already cleared
-                // (e.g. clearOnDeath whitelist, manual delete). Refuse recall to
-                // prevent recreating a pet that should be gone.
-                if (!trulybestfriends.isTrackedPet(packet.petUuid)
-                        || !trulybestfriends.isOwnedBy(living, player.getUUID())) return;
-
-                if (Config.recallRange < 0 || entity.distanceTo(player) <= Config.recallRange) {
-                    // RECALL: pet is alive in world → save and remove
-                    // Force dismount: eject all passengers and dismount the pet from its vehicle
-                    // before saving, otherwise the saved NBT / passenger references become stale.
-                    living.ejectPassengers();
-                    living.stopRiding();
-                    if (savePetToDisk(player.getUUID(), living, playerLevel)) {
-                        living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
-                        living.discard();
-                    }
-                }
+                recallLoadedPet(player, living, playerLevel, playerLevel);
                 return;
             }
+            if (entity != null)
+                return;
 
-            // Entity exists in current dim but is not a living/alive entity → do nothing
-            if (entity != null) return;
-
-            // --- Not in player's current dimension: check shoulder, then disk ---
-            var shoulderNbt = PetIOUtil.getShoulderEntity(player, packet.petUuid);
+            // 先检查肩上
+            CompoundTag shoulderNbt = PetIOUtil.getShoulderEntity(player, packet.petUuid);
             if (shoulderNbt != null) {
-                trulybestfriends.flushPendingPetSaves(player.getUUID());
-                if (PetIOUtil.saveShoulderToDisk(player.getUUID(), shoulderNbt, playerLevel)) {
-                    PetIOUtil.clearShoulderSlot(player, packet.petUuid);
-                    player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
+                if (PetIOUtil.recallShoulderPet(player, packet.petUuid, shoulderNbt, playerLevel)) {
+                    player.playNotifySound(SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.5f, 1.0f);
                 }
                 return;
             }
 
-            // --- Check disk NBT ---
-            Path ownerDir = PetIOUtil.getOwnerDir(player);
-            File nbtFile = ownerDir.resolve(packet.petUuid + ".nbt").toFile();
-            if (!nbtFile.exists()) return;  // never tracked, do nothing
+            File nbtFile = PetIOUtil.getOwnerDir(player).resolve(packet.petUuid + ".nbt").toFile();
+            if (!nbtFile.exists())
+                return;
 
             CompoundTag nbt;
             try {
@@ -108,15 +76,16 @@ public class RecallPetPacket {
                 return;
             }
 
-            // --- SUMMON path: pet was recalled to disk → release back into world ---
+            // SUMMON 路径：已收回至磁盘 -> 释放回世界
             if (nbt.getBoolean("Recalled")) {
                 if (trulybestfriends.isPendingRemoval(player.getUUID(), packet.petUuid)) {
                     PetWarningPacket.send(player, 2, packet.petUuid);
                     return;
                 }
-                if (allowRideSwap && !PetDeathState.isDeadSnapshot(nbt)
+                if (!BoundRecallGroup.isBoundRecalled(nbt)
+                        && allowRideSwap && !PetDeathState.isDeadSnapshot(nbt)
                         && TeleportPetToPlayerPacket.trySwapRecalledPet(
-                        player, packet.petUuid, nbt, nbtFile, playerLevel)) {
+                                player, packet.petUuid, nbt, nbtFile, playerLevel)) {
                     return;
                 }
                 if (!releaseRecalledPet(player, packet.petUuid, playerLevel)) {
@@ -125,102 +94,119 @@ public class RecallPetPacket {
                 return;
             }
 
-            // --- RECALL path: pet is supposedly alive somewhere (not Recalled on disk) ---
-            // Dead pets cannot be recalled (use revive instead)
-            if (PetDeathState.isDeadSnapshot(nbt)) return;
-
-            // Resolve the pet's last known dimension from NBT
+            if (PetDeathState.isDeadSnapshot(nbt))
+                return;
             ServerLevel resolved = PetIOUtil.getLevel(player.server, nbt.getString("Dimension"));
             ServerLevel petLevel = resolved != null ? resolved : playerLevel;
 
-            // --- Case 2: pet is alive in its stored dimension (same or different from player) ---
+            // 情况 2：宠物存活于其存储的维度
             Entity petEntity = petLevel.getEntity(packet.petUuid);
             if (petEntity instanceof LivingEntity living && living.isAlive()) {
-                if (!trulybestfriends.isTrackedPet(packet.petUuid)
-                        || !trulybestfriends.isOwnedBy(living, player.getUUID())) return;
-
-                // Range check: same dimension uses real distance; cross-dimension
-                // allows recall (player explicitly chose to recall from another dimension)
-                if (Config.recallRange >= 0 && petLevel == playerLevel) {
-                    if (living.distanceTo(player) > Config.recallRange) return;
-                }
-
-                living.ejectPassengers();
-                living.stopRiding();
-                if (savePetToDisk(player.getUUID(), living, petLevel)) {
-                    living.playSound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
-                    living.discard();
-                }
+                recallLoadedPet(player, living, petLevel, playerLevel);
                 return;
             }
 
-            // --- Case 3: pet not found in stored dimension → check chunk load status ---
+            // 情况 3：区块已加载但找不到实体
             var storedChunk = PetIOUtil.getStoredChunk(nbt);
-            if (storedChunk == null) return;  // no position info
-            int cx = storedChunk.x;
-            int cz = storedChunk.z;
-
-            // If the chunk IS loaded but the entity wasn't found, the pet truly
-            // doesn't exist (was removed/died). Warn the player and keep the disk
-            // entry intact — player can use the delete mode to clean it up manually.
+            if (storedChunk == null)
+                return;
+            int cx = storedChunk.x, cz = storedChunk.z;
             if (petLevel.hasChunk(cx, cz)) {
                 trulybestfriends.LOGGER.debug("Recall: pet {} not found in loaded chunk {},{}", packet.petUuid, cx, cz);
                 PetWarningPacket.send(player, 3, packet.petUuid);
                 return;
             }
 
-            // --- Case 4: chunk is unloaded → force-load and queue removal ---
-            // Range check using NBT Pos (the only position info we have)
-            if (Config.recallRange >= 0 && nbt.contains("Pos")) {
+            // 情况 4：区块未加载 -> 范围校验后排队移除
+            if (Config.recallRange >= 0 && petLevel == playerLevel && nbt.contains("Pos")) {
                 var posList = nbt.getList("Pos", 6);
-                if (posList.size() >= 3) {
-                    double dx = posList.getDouble(0) - player.getX();
-                    double dy = posList.getDouble(1) - player.getY();
-                    double dz = posList.getDouble(2) - player.getZ();
-                    if (Math.sqrt(dx * dx + dy * dy + dz * dz) > Config.recallRange) return;
+                if (posList.size() >= 3
+                        && player.distanceToSqr(posList.getDouble(0), posList.getDouble(1),
+                                posList.getDouble(2)) > Config.recallRange * Config.recallRange) {
+                    return;
                 }
             }
 
             trulybestfriends.flushPendingPetSaves(player.getUUID());
-            nbt.putBoolean("Recalled", true);
-            try {
-                PetIOUtil.writePetState(nbtFile, nbt, petLevel, packet.petUuid);
-            } catch (IOException e) {
-                trulybestfriends.LOGGER.error("Failed to write Recalled flag for {}: {}", packet.petUuid, e.getMessage());
-                return;
-            }
-
-            if (!trulybestfriends.queuePendingRemoval(player.getUUID(), packet.petUuid, petLevel, cx, cz)) {
-                nbt.remove("Recalled");
-                try {
-                    PetIOUtil.writePetState(nbtFile, nbt, petLevel, packet.petUuid);
-                } catch (IOException rollbackError) {
-                    trulybestfriends.LOGGER.error("Failed to roll back queued recall for {}: {}",
-                            packet.petUuid, rollbackError.getMessage(), rollbackError);
-                }
+            int status = queueOfflineRecall(player, packet.petUuid, nbtFile, nbt, petLevel, cx, cz, true);
+            if (status == 0) {
+                player.playNotifySound(SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.5f, 1.0f);
+            } else if (status == 2) {
                 PetWarningPacket.send(player, 2, packet.petUuid);
-                return;
             }
-
-            player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT, net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
         });
-        ctx.setPacketHandled(true);
+    }
+
+    private static void recallLoadedPet(ServerPlayer player, LivingEntity living,
+            ServerLevel petLevel, ServerLevel playerLevel) {
+        if (!trulybestfriends.isTrackedPet(living.getUUID())
+                || !trulybestfriends.isOwnedBy(living, player.getUUID()))
+            return;
+        if (Config.recallRange >= 0 && petLevel == playerLevel && living.distanceTo(player) > Config.recallRange) {
+            return;
+        }
+        living.ejectPassengers();
+        living.stopRiding();
+                if (savePetToDisk(player.getUUID(), living, petLevel)) {
+            living.playSound(SoundEvents.ENDERMAN_TELEPORT, 0.5f, 1.0f);
+            living.discard();
+        }
+    }
+
+    /** 排队离线收回：0 = 成功，1 = 写盘失败，2 = 队列已满（已回滚）。 */
+    static int queueOfflineRecall(ServerPlayer player, UUID petUuid, File nbtFile, CompoundTag nbt,
+            ServerLevel level, int cx, int cz, boolean updateIndex) {
+        nbt.putBoolean("Recalled", true);
+        try {
+            PetIOUtil.writePetState(nbtFile, nbt, level, petUuid, updateIndex);
+        } catch (IOException e) {
+            trulybestfriends.LOGGER.error("Failed to write Recalled flag for {}: {}", petUuid, e.getMessage());
+            return 1;
+        }
+        if (trulybestfriends.queuePendingRemoval(player.getUUID(), petUuid, level, cx, cz))
+            return 0;
+        nbt.remove("Recalled");
+        try {
+            PetIOUtil.writePetState(nbtFile, nbt, level, petUuid, updateIndex);
+        } catch (IOException rollbackError) {
+            trulybestfriends.LOGGER.error("Failed to roll back queued recall for {}: {}",
+                    petUuid, rollbackError.getMessage(), rollbackError);
+        }
+        return 2;
     }
 
     public static boolean savePetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level) {
-        return savePetToDisk(playerUuid, pet, level, true);
+        return savePetToDisk(playerUuid, pet, level, true, true);
     }
 
     static boolean savePetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level, boolean recalled) {
+        return savePetToDisk(playerUuid, pet, level, recalled, true);
+    }
+
+    public static boolean savePetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level,
+            boolean recalled, boolean updateIndex) {
+        return savePetToDisk(playerUuid, pet, level, recalled, updateIndex, null);
+    }
+
+    static boolean saveBoundPetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level,
+            UUID groupId, @Nullable UUID vehicleUuid, int seatIndex) {
+        return savePetToDisk(playerUuid, pet, level, true, true,
+                nbt -> BoundRecallGroup.writeTags(nbt, groupId, vehicleUuid, seatIndex));
+    }
+
+    private static boolean savePetToDisk(UUID playerUuid, LivingEntity pet, ServerLevel level,
+            boolean recalled, boolean updateIndex,
+            @Nullable Consumer<CompoundTag> customizer) {
         try {
             Path ownerDir = PetIOUtil.getOwnerDir(level, playerUuid);
             Files.createDirectories(ownerDir);
-
             File nbtFile = ownerDir.resolve(pet.getUUID() + ".nbt").toFile();
-
             CompoundTag nbt = PetEntitySnapshot.capture(pet, playerUuid, level);
+            if (customizer != null)
+                customizer.accept(nbt);
             PetIOUtil.writePetSnapshot(nbtFile, nbt, recalled);
-            trulybestfriends.updatePetRecalledState(level, pet.getUUID(), recalled);
+            if (updateIndex)
+                trulybestfriends.updatePetRecalledState(level, pet.getUUID(), recalled);
             return true;
         } catch (IOException | RuntimeException e) {
             trulybestfriends.LOGGER.error("Failed to save pet {}: {}", pet.getUUID(), e.getMessage(), e);
@@ -228,18 +214,11 @@ public class RecallPetPacket {
         }
     }
 
-    private static boolean summonPet(ServerPlayer player, UUID petUuid, ServerLevel level, CompoundTag nbt) {
-        return TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level);
-    }
-
-    /**
-     * Release a recalled pet back into the world. The disk flag is cleared
-     * before summoning and restored if summoning fails.
-     */
+    /** 把一只已收回的宠物释放回世界。 */
     public static boolean releaseRecalledPet(ServerPlayer player, UUID petUuid, ServerLevel level) {
-        Path ownerDir = PetIOUtil.getOwnerDir(player);
-        File nbtFile = ownerDir.resolve(petUuid + ".nbt").toFile();
-        if (!nbtFile.exists()) return true;
+        File nbtFile = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile();
+        if (!nbtFile.exists())
+            return true;
 
         CompoundTag nbt;
         try {
@@ -249,34 +228,25 @@ public class RecallPetPacket {
             return false;
         }
 
-        if (!nbt.getBoolean("Recalled")) return true;
+        if (!nbt.getBoolean("Recalled") || false)
+            return true;
+        if (BoundRecallGroup.isBoundRecalled(nbt)) {
+            return BoundRecallGroup.releaseBoundGroup(player, petUuid, level);
+        }
 
         CompoundTag recalledSnapshot = nbt.copy();
-        try {
-            if (PetDeathState.isDeadSnapshot(nbt)) {
-                nbt.remove("Recalled");
-                PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-                return true;
-            }
-            nbt.remove("Recalled");
-            PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-        } catch (IOException e) {
-            trulybestfriends.LOGGER.error("Failed to clear Recalled flag for {}: {}", petUuid, e.getMessage());
+        nbt.remove("Recalled");
+        if (!PetIOUtil.tryWritePetState(nbtFile, nbt, level, petUuid, "clear Recalled flag"))
             return false;
-        }
+        if (PetDeathState.isDeadSnapshot(nbt))
+            return true;
 
-        if (summonPet(player, petUuid, level, nbt)) {
-            player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT,
-                    net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
+        if (TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level,
+                PetIOUtil.ownerHintFor(nbtFile, player))) {
+            player.playNotifySound(SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.5f, 1.0f);
             return true;
         }
-
-        try {
-            PetIOUtil.writePetState(nbtFile, recalledSnapshot, level, petUuid);
-        } catch (IOException rollbackError) {
-            trulybestfriends.LOGGER.error("Failed to roll back recalled state for {}: {}",
-                    petUuid, rollbackError.getMessage(), rollbackError);
-        }
+        PetIOUtil.tryWritePetState(nbtFile, recalledSnapshot, level, petUuid, "roll back recalled state");
         return false;
     }
 }

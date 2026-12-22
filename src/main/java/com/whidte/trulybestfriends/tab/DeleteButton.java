@@ -1,35 +1,29 @@
 package com.whidte.trulybestfriends.tab;
+import com.whidte.trulybestfriends.trulybestfriends;
 
 import com.whidte.trulybestfriends.network.DeletePetDataPacket;
-import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
 
-import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.DELETE_BUTTON_SIZE;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.DELETE_ICON;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.DELETE_ICON_HIGHLIGHTED;
 
-/** Borderless delete control shared by alive, recalled, lost and dead pets. */
-final class DeleteButton extends AbstractWidget {
-    private final TrulyScreen screen;
-
+/** 无边框的删除控件，供存活、已收回、丢失和已死亡的宠物共用。 */
+final class DeleteButton extends TabWidget {
     DeleteButton(int x, int y, TrulyScreen screen) {
-        super(x, y, DELETE_BUTTON_SIZE, DELETE_BUTTON_SIZE, Component.empty());
-        this.screen = screen;
+        super(x, y, DELETE_BUTTON_SIZE, DELETE_BUTTON_SIZE, screen, Component.empty());
     }
 
     @Override
     public void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         if (!screen.hasSelection()) return;
-        ResourceLocation texture = isHovered() ? DELETE_ICON_HIGHLIGHTED_TEXTURE : DELETE_ICON_TEXTURE;
-        graphics.blit(texture, getX(), getY(), width, height, 0, 0,
-                DELETE_ICON_SOURCE_SIZE, DELETE_ICON_SOURCE_SIZE,
-                DELETE_ICON_SOURCE_SIZE, DELETE_ICON_SOURCE_SIZE);
+        graphics.blitSprite(isHovered() ? DELETE_ICON_HIGHLIGHTED : DELETE_ICON,
+                getX(), getY(), width, height);
         if (isHovered()) {
             UUID selected = screen.getSelectedUuid();
             Component tooltip = selected != null && selected.equals(screen.deletePromptUuid)
@@ -55,10 +49,5 @@ final class DeleteButton extends AbstractWidget {
             return;
         }
         if (!armed && !Screen.hasShiftDown()) screen.deletePromptUuid = uuid;
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        this.defaultButtonNarrationText(narration);
     }
 }

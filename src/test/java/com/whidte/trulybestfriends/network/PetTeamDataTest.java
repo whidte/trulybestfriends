@@ -4,13 +4,17 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
 import java.util.UUID;
 
 public final class PetTeamDataTest {
     private PetTeamDataTest() {}
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        testMutationsReachTheFile();
         require("white".equals(PetTeamData.colorAt(-1)), "negative color index not clamped");
         require("yellow".equals(PetTeamData.colorAt(99)), "high color index not clamped");
         require(PetTeamData.isValidSlot(1) && PetTeamData.isValidSlot(8)
@@ -108,7 +112,125 @@ public final class PetTeamDataTest {
         require(crowded.getCompound("Teams").getCompound("white")
                 .getList("Members", Tag.TAG_COMPOUND).size() == 6, "team member count cap not enforced");
 
+        testAreaRecallSlotRules();
+
         System.out.println("PetTeamDataTest: passed");
+    }
+
+    private static void testAreaRecallSlotRules() throws Exception {
+        require(PetTeamData.resolveAreaRecallSlot(0, Set.of()) == 8,
+                "default area recall slot should be 8");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(8)) == 1,
+                "fallback after 8 should be 1");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(8, 1, 2)) == 3,
+                "fallback should follow 8 -> 1 -> 2 -> 3");
+        require(PetTeamData.resolveAreaRecallSlot(5, Set.of(1, 2, 3, 4, 6, 7, 8)) == 5,
+                "valid unoccupied preferred slot should be kept");
+        require(PetTeamData.resolveAreaRecallSlot(8, Set.of(1, 2, 3, 4, 5, 6, 7, 8)) == 0,
+                "full 8-pet team should have no area recall slot");
+
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 6, 6) == 8,
+                "6/6 team should display area recall in squad UI");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 7, 7) == 8,
+                "7/7 team should still display area recall in squad UI");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 7, 8) == 0,
+                "7/8 team should hide area recall in squad UI so 8th pet can be added");
+        require(PetTeamData.visibleSquadUiAreaRecallSlot(8, 8, 8) == 0,
+                "8/8 team should hide area recall in squad UI");
+
+        Path ownerDir = Files.createTempDirectory("tbf-team-arearecall-");
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        try {
+            NbtFileIO.writeCompressed(new CompoundTag(), ownerDir.resolve(p1 + ".nbt").toFile());
+            NbtFileIO.writeCompressed(new CompoundTag(), ownerDir.resolve(p2 + ".nbt").toFile());
+
+            CompoundTag fresh = PetTeamData.teamData(ownerDir);
+            require(fresh.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "fresh team should default to slot 8");
+
+            // 移动群体收回图标到空格 5
+            CompoundTag moved = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(moved.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 5, "moving area recall to empty slot failed");
+
+            // 放宠物 p1 到槽位 5 -> 挤走群体收回，按顺位回到 8
+            CompoundTag pushed = PetTeamData.setMember(ownerDir, "white", 5, p1);
+            require(pushed.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "assigning pet onto area recall should push it");
+
+            // 拖动群体收回(8) 到宠物(5) -> 互换
+            CompoundTag swapped1 = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(swapped1.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 5, "swapping area recall onto pet failed");
+            require(swapped1.getCompound("Teams").getCompound("white")
+                    .getList("Members", Tag.TAG_COMPOUND).getCompound(0).getInt("Slot") == 8,
+                    "pet should move to area recall's previous slot");
+
+            // 拖动宠物(8) 到群体收回(5) -> 互换回来
+            CompoundTag swapped2 = PetTeamData.moveMember(ownerDir, "white", 8, 5);
+            require(swapped2.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 8, "swapping pet onto area recall failed");
+            require(swapped2.getCompound("Teams").getCompound("white")
+                    .getList("Members", Tag.TAG_COMPOUND).getCompound(0).getInt("Slot") == 5,
+                    "pet should return to slot 5");
+
+            // 放置 p2 到 8 -> 挤走到 1
+            CompoundTag pushed2 = PetTeamData.setMember(ownerDir, "white", 8, p2);
+            require(pushed2.getCompound("Teams").getCompound("white")
+                    .getInt(PetTeamData.AREA_RECALL_SLOT_TAG) == 1, "pushing from 8 should fall back to 1");
+        } finally {
+            try (var files = Files.list(ownerDir)) {
+                for (Path path : files.toList()) Files.deleteIfExists(path);
+            }
+            Files.deleteIfExists(ownerDir);
+        }
+    }
+
+    /**
+     * 落盘回归：{@code commit()} 曾把「规范化结果」与「已被就地改写的内存 tag」
+     * 相比较，于是只要改动本身已经是规范形态（例如把 SelectedTeam 换成另一个
+     * 合法颜色），比对就相等、写盘被跳过，改动只剩下返回值里有。
+     *
+     * <p>而每个数据包处理器都是「先改、再用 {@code teamData(ownerDir)} 从文件
+     * 读回权威快照」。写盘被跳过时读回的是旧值，客户端于是把刚切过去的队伍又
+     * 拉回原来那支——表现就是「点旗帜闪一下就回到原队」。</p>
+     */
+    private static void testMutationsReachTheFile() throws Exception {
+        Path ownerDir = Files.createTempDirectory("tbf-team-persist-");
+        File file = ownerDir.resolve(PetTeamData.FILE_NAME).toFile();
+        UUID pet = UUID.randomUUID();
+        try {
+            // 被追踪的宠物必须有同名 .nbt 快照，否则规范化会把成员剔除。
+            NbtFileIO.writeCompressed(new CompoundTag(), ownerDir.resolve(pet + ".nbt").toFile());
+
+            // 首次读取会建立规范化的队伍文件。
+            require("white".equals(PetTeamData.teamData(ownerDir).getString("SelectedTeam")),
+                    "a fresh team file did not default to white");
+
+            // 切到另一支队伍：必须真的写进文件，也必须能被下一次读回。
+            PetTeamData.setSelectedTeam(ownerDir, "purple");
+            require("purple".equals(NbtFileIO.readCompressed(file).getString("SelectedTeam")),
+                    "selecting a team was not persisted to disk");
+            require("purple".equals(PetTeamData.teamData(ownerDir).getString("SelectedTeam")),
+                    "the authoritative read-back did not see the selected team");
+
+            // 入队：新成员追加在末尾，恰好与规范化排序一致，同样不能丢。
+            PetTeamData.setMember(ownerDir, "white", 1, pet);
+            require(PetTeamData.memberUuids(PetTeamData.teamData(ownerDir), "white").contains(pet),
+                    "assigning a member was not persisted to disk");
+
+            // 轮盘召唤记录：合法颜色 + 合法槽位，同样不能丢。
+            PetTeamData.setLastSummon(ownerDir, "red", 2);
+            require("red".equals(PetTeamData.teamData(ownerDir)
+                            .getCompound("LastSummon").getString("Color")),
+                    "the last-summon record was not persisted to disk");
+        } finally {
+            try (var files = Files.list(ownerDir)) {
+                for (Path path : files.toList()) Files.deleteIfExists(path);
+            }
+            Files.deleteIfExists(ownerDir);
+        }
     }
 
     private static CompoundTag member(int slot, UUID uuid) {
