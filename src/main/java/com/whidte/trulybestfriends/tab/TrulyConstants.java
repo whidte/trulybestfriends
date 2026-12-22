@@ -16,9 +16,28 @@ import org.jetbrains.annotations.Nullable;
 /** 宠物标签页各界面类共用的布局常量、纹理和工具辅助方法。 */
 final class TrulyConstants {
 
-	private TrulyConstants() {}
+	private TrulyConstants() {
+	}
 
 	// --- 布局 ---
+	/** 紧凑模式主面板默认尺寸。 */
+	static final int COMPACT_WIDTH = 176;
+	static final int COMPACT_HEIGHT = 166;
+	/** 全屏模式自适应主面板与屏幕边缘的安全边距（顶部额外为 L2Tabs 留出空间）。 */
+	static final int FULLSCREEN_MARGIN_X = 12;
+	static final int FULLSCREEN_MARGIN_TOP = 32;
+	static final int FULLSCREEN_MARGIN_BOTTOM = 12;
+	static final int FULLSCREEN_PANEL_PAD = 7;
+	static final int FULLSCREEN_PANE_GAP = 6;
+	static final int FULLSCREEN_LEFT_PANE_WIDTH = 150;
+	static final int FULLSCREEN_BUTTON_SIZE = 10;
+	static final int FULLSCREEN_TOOLBAR_HEIGHT = 14;
+	static final int FULLSCREEN_TOOLBAR_GAP = 2;
+	static final int FULLSCREEN_PREVIEW_BUTTON_COL_W = 20;
+	static final int FULLSCREEN_PREVIEW_BUTTON_GAP = 6;
+	static final int FULLSCREEN_PREVIEW_W = FULLSCREEN_LEFT_PANE_WIDTH
+			- FULLSCREEN_PREVIEW_BUTTON_COL_W - FULLSCREEN_PREVIEW_BUTTON_GAP;
+	static final int FULLSCREEN_SQUAD_HEADER_H = 100;
 	/** 宠物列表一页最多显示的条目数量。 */
 	static final int MAX_VISIBLE = 8;
 	/** 宠物列表每行显示的列数。 */
@@ -146,13 +165,15 @@ final class TrulyConstants {
 	static final int SQUAD_GRID_X = (176 - SQUAD_GRID_SIZE) / 2 + 6;
 	static final int SQUAD_GRID_Y = 5 + 2;
 	/** 群体网格单元格到编队成员槽位的映射（中心单元格未使用）。 */
-	static final int[] SQUAD_CELL_SLOTS = {2, 1, 5, 3, -1, 6, 4, 8, 7};
+	static final int[] SQUAD_CELL_SLOTS = { 2, 1, 5, 3, -1, 6, 4, 8, 7 };
 	/** 群体召唤按钮放在单项按钮左侧 3px 处，并与单项按钮垂直居中对齐。 */
 	static final int SQUAD_SUMMON_BUTTON_SIZE = 20;
 	static final int SQUAD_SUMMON_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W - 1 - SQUAD_SUMMON_BUTTON_SIZE;
 	static final int SQUAD_SUMMON_Y = SUMMON_TO_PLAYER_Y;
-	/** 队伍选择按钮，占据展开的 3x3 面板中心单元格，
-	 *  展开面板相对于标签页角落向右内缩 4px、向下内缩 4px。 */
+	/**
+	 * 队伍选择按钮，占据展开的 3x3 面板中心单元格，
+	 * 展开面板相对于标签页角落向右内缩 4px、向下内缩 4px。
+	 */
 	static final int TEAM_SELECTOR_BUTTON_SIZE = 18;
 	static final int TEAM_SELECTOR_PANEL_WIDTH = 58;
 	static final int TEAM_SELECTOR_PANEL_HEIGHT = 63;
@@ -191,68 +212,87 @@ final class TrulyConstants {
 	static final int HEAL_BUTTON_SIZE = 18;
 	// --- 纹理 ---
 	/** 标签页主面板背景纹理。 */
-	static final ResourceLocation TEXTURE =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/empty.png");
+	static final ResourceLocation TEXTURE = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/empty.png");
 	/** 从主面板中拆分出的左上宠物预览背景。 */
-	static final ResourceLocation PET_PREVIEW_BACKGROUND =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/pet_preview_background.png");
+	static final ResourceLocation PET_PREVIEW_BACKGROUND = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/pet_preview_background.png");
 	/** 原版透明背景放大镜 GUI sprite。 */
 	static final ResourceLocation SEARCH_ICON = ResourceLocation.withDefaultNamespace("icon/search");
 	/** 原版生命恢复效果图标纹理。 */
-	static final ResourceLocation REGENERATION_ICON = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/mob_effect/regeneration.png");
+	static final ResourceLocation REGENERATION_ICON = ResourceLocation.fromNamespaceAndPath("minecraft",
+			"textures/mob_effect/regeneration.png");
 	/** 删除控件使用的原版 Realms 关闭按钮 sprite。 */
 	static final ResourceLocation DELETE_ICON = ResourceLocation.withDefaultNamespace("widget/cross_button");
-	static final ResourceLocation DELETE_ICON_HIGHLIGHTED = ResourceLocation.withDefaultNamespace("widget/cross_button_highlighted");
+	static final ResourceLocation DELETE_ICON_HIGHLIGHTED = ResourceLocation
+			.withDefaultNamespace("widget/cross_button_highlighted");
 	/** 模组内通用操作按钮的自定义纹理。 */
-	static final ResourceLocation WIDGET_BUTTON = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/widget_button.png");
+	static final ResourceLocation WIDGET_BUTTON = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/widget_button.png");
 	/** 列表升序排列按钮图标。 */
-	static final ResourceLocation SORT_ASCENDING_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sort_ascending.png");
+	static final ResourceLocation SORT_ASCENDING_ICON = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/sort_ascending.png");
 	/** 列表降序排列按钮图标。 */
-	static final ResourceLocation SORT_DESCENDING_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sort_descending.png");
+	static final ResourceLocation SORT_DESCENDING_ICON = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/sort_descending.png");
 	/** 10x10 图标按钮使用的悬停高亮边框。 */
-	static final ResourceLocation BORDER_10 =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/border_10.png");
+	static final ResourceLocation BORDER_10 = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/border_10.png");
 	/** 详情侧边栏展开/收起按钮图标。 */
-	static final ResourceLocation SIDEBAR_OPEN_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_open.png");
-	static final ResourceLocation SIDEBAR_CLOSE_ICON =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/sidebar_close.png");
+	static final ResourceLocation SIDEBAR_OPEN_ICON = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/sidebar_open.png");
+	static final ResourceLocation SIDEBAR_CLOSE_ICON = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/sidebar_close.png");
+	/** 全屏 / 退出全屏视图切换按钮图标。 */
+	static final ResourceLocation FULLSCREEN_ENTER_ICON = guiTexture("fullscreen_enter");
+	static final ResourceLocation FULLSCREEN_EXIT_ICON = guiTexture("fullscreen_exit");
+	/** 1.21.1 原生 nine_slice 精灵图（位于 textures/gui/sprites/ 下并配 .png.mcmeta）。 */
+	static final ResourceLocation PANEL_BG_SPRITE = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"panel_bg");
+	static final ResourceLocation INSET_BG_SPRITE = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"inset_bg");
+	static final ResourceLocation PREVIEW_BG_SPRITE = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"preview_bg");
 	/** 群体编队槽位纹理。 */
-	static final ResourceLocation SQUAD_SLOT =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/slot.png");
+	static final ResourceLocation SQUAD_SLOT = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/slot.png");
 	/** 用于已选队伍和不可用空群体槽位的浅色填充。 */
-	static final ResourceLocation PLACEHOLDER =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/placeholder.png");
+	static final ResourceLocation PLACEHOLDER = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/placeholder.png");
 	/** 当列表中选中宠物且队伍未满时显示的空槽位添加图标。 */
-	static final ResourceLocation PLUS_SIGN =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/plus_sign.png");
+	static final ResourceLocation PLUS_SIGN = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/plus_sign.png");
 	/** 由原版 bundle 悬浮提示拼装而成的固定 3x3 队伍选择器背景。 */
-	static final ResourceLocation TEAM_SELECTOR_BACKGROUND =
-			ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/bundle_tooltip_3x3.png");
+	static final ResourceLocation TEAM_SELECTOR_BACKGROUND = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/bundle_tooltip_3x3.png");
+
 	static ResourceLocation guiTexture(String name) {
 		return ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/" + name + ".png");
 	}
 
 	static final ResourceLocation WORLD_IN_A_BOTTLE_ICON = guiTexture("world_in_a_bottle");
 	static final ResourceLocation RELEASE_BOTTLE_ICON = guiTexture("release_bottle");
+	static final ResourceLocation ABSORPTION_BOTTLE_ICON = guiTexture("absorption_bottle");
 
 	/** 群体召唤按钮图标。 */
 	static final ResourceLocation SQUAD_SUMMON_ICON = RELEASE_BOTTLE_ICON;
 	/** 1.21.1 村民交易界面纹理（用于左侧详情侧边栏原版背景）。 */
-	static final ResourceLocation VILLAGER_TEXTURE =
-			ResourceLocation.withDefaultNamespace("textures/gui/container/villager.png");
+	static final ResourceLocation VILLAGER_TEXTURE = ResourceLocation
+			.withDefaultNamespace("textures/gui/container/villager.png");
 	/** 村民交易界面使用的原版滚动滑块 sprite。 */
-	static final ResourceLocation SCROLLBAR_THUMB = ResourceLocation.withDefaultNamespace("container/villager/scroller");
+	static final ResourceLocation SCROLLBAR_THUMB = ResourceLocation
+			.withDefaultNamespace("container/villager/scroller");
 	/** 村民交易界面在内容无需滚动时使用的禁用滑块 sprite。 */
-	static final ResourceLocation SCROLLBAR_THUMB_DISABLED = ResourceLocation.withDefaultNamespace("container/villager/scroller_disabled");
+	static final ResourceLocation SCROLLBAR_THUMB_DISABLED = ResourceLocation
+			.withDefaultNamespace("container/villager/scroller_disabled");
 	/** 宠物列表条目纹理，纵向包含普通态和选中态。 */
-	static final ResourceLocation PET_ENTRY = ResourceLocation.fromNamespaceAndPath("truly_best_friends", "textures/gui/pet_entry.png");
+	static final ResourceLocation PET_ENTRY = ResourceLocation.fromNamespaceAndPath("truly_best_friends",
+			"textures/gui/pet_entry.png");
 	/** 原版按钮的默认状态 sprite。 */
 	static final ResourceLocation BUTTON = ResourceLocation.withDefaultNamespace("widget/button");
 	/** 原版按钮的悬停或高亮状态 sprite。 */
-	static final ResourceLocation BUTTON_HIGHLIGHTED = ResourceLocation.withDefaultNamespace("widget/button_highlighted");
+	static final ResourceLocation BUTTON_HIGHLIGHTED = ResourceLocation
+			.withDefaultNamespace("widget/button_highlighted");
 	/** 原版按钮的禁用状态 sprite。 */
 	static final ResourceLocation BUTTON_DISABLED = ResourceLocation.withDefaultNamespace("widget/button_disabled");
 	/** 生命值心形图标的空容器 sprite。 */
@@ -260,7 +300,8 @@ final class TrulyConstants {
 	/** 生命值大于零时覆盖显示的完整心形 sprite。 */
 	static final ResourceLocation HEART_FULL = ResourceLocation.withDefaultNamespace("hud/heart/full");
 	/** 三段式生命条使用的红色背景 sprite。 */
-	static final ResourceLocation HEALTH_BAR_BACKGROUND = ResourceLocation.withDefaultNamespace("boss_bar/red_background");
+	static final ResourceLocation HEALTH_BAR_BACKGROUND = ResourceLocation
+			.withDefaultNamespace("boss_bar/red_background");
 	/** 三段式生命条使用的红色进度 sprite。 */
 	static final ResourceLocation HEALTH_BAR_PROGRESS = ResourceLocation.withDefaultNamespace("boss_bar/red_progress");
 	/** 优先级 1 至 6 对应的原版通知图标，数组下标比优先级小 1。 */
@@ -323,7 +364,8 @@ final class TrulyConstants {
 			try {
 				ENTITY_X_ROT.setFloat(entity, value);
 				return;
-			} catch (Exception ignored) {}
+			} catch (Exception ignored) {
+			}
 		}
 		entity.setXRot(value);
 	}

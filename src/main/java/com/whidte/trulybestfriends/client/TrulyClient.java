@@ -36,6 +36,7 @@ public final class TrulyClient {
         modEventBus.addListener(TrulyClient::onRegisterKeyMappings);
         modEventBus.addListener(TrulyClient::onRegisterParticleProviders);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, TrulyClient::onKeyInput);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, TrulyClient::onMouseInput);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onClientTick);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onMovementInputUpdate);
         NeoForge.EVENT_BUS.addListener(TrulyClient::onRenderGui);
@@ -94,6 +95,23 @@ public final class TrulyClient {
             return;
         }
         if (SummonKeyHandler.onKeyInput(event.getKey(), event.getScanCode(), event.getAction())) {
+            if (isTabKeySharedWithSummon()) {
+                OPEN_TAB_KEY.consumeClick();
+            }
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.player != null && OPEN_TAB_KEY.consumeClick()
+                && !isTabKeySharedWithSummon()) {
+            openPetTab();
+        }
+    }
+
+    private static void onMouseInput(InputEvent.MouseButton.Post event) {
+        if (AreaRecallKeyHandler.onMouseInput(event.getButton(), event.getAction())) {
+            return;
+        }
+        if (SummonKeyHandler.onMouseInput(event.getButton(), event.getAction())) {
             if (isTabKeySharedWithSummon()) {
                 OPEN_TAB_KEY.consumeClick();
             }

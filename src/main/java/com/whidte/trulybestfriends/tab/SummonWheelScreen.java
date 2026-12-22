@@ -2,7 +2,10 @@ package com.whidte.trulybestfriends.tab;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
+import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.SummonTeamPacket;
 import net.minecraft.client.KeyMapping;
@@ -13,6 +16,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.neoforged.neoforge.client.settings.IKeyConflictContext;
 import net.neoforged.neoforge.client.settings.KeyConflictContext;
@@ -25,6 +29,7 @@ import java.util.UUID;
 import static com.whidte.trulybestfriends.tab.RenderHelper.renderDefaultPreview;
 import static com.whidte.trulybestfriends.tab.RenderHelper.withBlend;
 import static com.whidte.trulybestfriends.tab.RenderHelper.withScissor;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.ABSORPTION_BOTTLE_ICON;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.BASE_SCALE;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.LIST_ENTRY_SCALE_RATIO;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.RELEASE_BOTTLE_ICON;
@@ -122,9 +127,20 @@ public final class SummonWheelScreen extends Screen {
     private final IKeyConflictContext shiftConflictContext;
     private final IKeyConflictContext sprintConflictContext;
     private int selectedDirection = -1;
+    private int activeAreaRecallSlot;
+    private int areaRecallRange = Mth.clamp(Config.areaRecallDefaultRange, 1, 16);
     private UUID centerNamePet;
     private long centerNameScrollStartMillis;
     private boolean completed;
+
+    public boolean isAreaRecallSelected() {
+        return !completed && selectedDirection >= 0 && activeAreaRecallSlot > 0
+                && DIRECTION_SLOTS[selectedDirection] == activeAreaRecallSlot;
+    }
+
+    public int currentAreaRecallRange() {
+        return areaRecallRange;
+    }
 
     public SummonWheelScreen() {
         super(Component.translatable("key.trulybestfriends.summon_wheel"));
@@ -183,22 +199,38 @@ public final class SummonWheelScreen extends Screen {
         int centerX = width / 2;
         int centerY = height / 2;
         Map<Integer, UUID> members = SummonWheelData.selectedTeamSlots();
-        selectedDirection = directionAt(mouseX - centerX, mouseY - centerY, members);
+        activeAreaRecallSlot = SummonWheelData.selectedTeamAreaRecallSlot();
+        selectedDirection = directionAt(mouseX - centerX, mouseY - centerY, members, activeAreaRecallSlot);
 
         for (int direction = 0; direction < DIRECTION_SLOTS.length; direction++) {
-            UUID uuid = members.get(DIRECTION_SLOTS[direction]);
-            if (uuid == null) continue;
+            int slot = DIRECTION_SLOTS[direction];
+            UUID uuid = members.get(slot);
             int slotX = centerX + SLOT_OFFSETS[direction][0] - SLOT_SIZE / 2;
             int slotY = centerY + SLOT_OFFSETS[direction][1] - SLOT_SIZE / 2;
-            LivingEntity entity = previewEntity(uuid);
-            if (entity != null) {
+            if (uuid != null) {
+                LivingEntity entity = previewEntity(uuid);
+                if (entity != null) {
+                    if (direction == selectedDirection) {
+                        graphics.renderOutline(slotX, slotY, SLOT_SIZE, SLOT_SIZE, 0xFFFFFFFF);
+                    }
+                    float brightness = direction == selectedDirection ? 1.0F : UNSELECTED_PET_BRIGHTNESS;
+                    RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
+                    try {
+                        renderPet(graphics, slotX, slotY, entity);
+                    } finally {
+                        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                    }
+                }
+            } else if (activeAreaRecallSlot > 0 && slot == activeAreaRecallSlot) {
                 if (direction == selectedDirection) {
                     graphics.renderOutline(slotX, slotY, SLOT_SIZE, SLOT_SIZE, 0xFFFFFFFF);
                 }
                 float brightness = direction == selectedDirection ? 1.0F : UNSELECTED_PET_BRIGHTNESS;
                 RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
                 try {
-                    renderPet(graphics, slotX, slotY, entity);
+                    withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
+                            slotX + (SLOT_SIZE - 24) / 2, slotY + (SLOT_SIZE - 24) / 2,
+                            0, 0, 24, 24, 24, 24));
                 } finally {
                     RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
                 }
@@ -238,17 +270,28 @@ public final class SummonWheelScreen extends Screen {
                         WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE);
             });
             if (selectedDirection >= 0) {
-                UUID selected = members.get(DIRECTION_SLOTS[selectedDirection]);
-                if (selected != null) {
-                    LivingEntity entity = previewEntity(selected);
-                    if (entity != null) {
-                        renderPet(graphics, centerX - SLOT_SIZE / 2,
-                                centerY - SLOT_SIZE / 2 - 10, entity);
-                    }
-                    renderCenterName(graphics, petName(selected), centerX, centerY, selected);
+                if (isAreaRecallSelected()) {
+                    withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
+                            centerX - CENTER_BOTTLE_SIZE / 2, centerY - CENTER_BOTTLE_SIZE / 2 - 10,
+                            0, 0, CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE,
+                            CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE));
+                    renderAreaRecallCenterLabel(graphics, centerX, centerY);
                     renderHalfSizeCentered(graphics,
-                            Component.translatable("trulybestfriends.wheel.release_summon"),
-                            centerX, centerY + 11, 0xAAAAAA);
+                            Component.translatable("trulybestfriends.wheel.release_area_recall"),
+                            centerX, centerY + 11, 0x4A4238);
+                } else {
+                    UUID selected = members.get(DIRECTION_SLOTS[selectedDirection]);
+                    if (selected != null) {
+                        LivingEntity entity = previewEntity(selected);
+                        if (entity != null) {
+                            renderPet(graphics, centerX - SLOT_SIZE / 2,
+                                    centerY - SLOT_SIZE / 2 - 10, entity);
+                        }
+                        renderCenterName(graphics, petName(selected), centerX, centerY, selected);
+                        renderHalfSizeCentered(graphics,
+                                Component.translatable("trulybestfriends.wheel.release_summon"),
+                                centerX, centerY + 11, 0x4A4238);
+                    }
                 }
             } else {
                 boolean bottleHovered = isOverBottle(mouseX, mouseY);
@@ -260,7 +303,7 @@ public final class SummonWheelScreen extends Screen {
                         Component.translatable(bottleHovered
                                 ? "trulybestfriends.wheel.summon_team"
                                 : "trulybestfriends.wheel.select_pet"),
-                        centerX, centerY + 11, 0xAAAAAA);
+                        centerX, centerY + 11, 0x4A4238);
             }
             renderHalfSizeCentered(graphics,
                     Component.translatable("trulybestfriends.wheel.cancel"),
@@ -282,12 +325,25 @@ public final class SummonWheelScreen extends Screen {
                 RADIAL_BACKGROUND_TEXTURE_SIZE, RADIAL_BACKGROUND_TEXTURE_SIZE));
     }
 
-    private int directionAt(double dx, double dy, Map<Integer, UUID> members) {
+    private int directionAt(double dx, double dy, Map<Integer, UUID> members, int areaRecallSlot) {
         if (dx * dx + dy * dy < DEAD_ZONE_RADIUS * DEAD_ZONE_RADIUS) return -1;
         double clockwiseFromNorth = Math.atan2(dx, -dy);
         int direction = Math.floorMod((int) Math.floor(
                 (clockwiseFromNorth + Math.PI / 8.0) / (Math.PI / 4.0)), 8);
-        return members.containsKey(DIRECTION_SLOTS[direction]) ? direction : -1;
+        int slot = DIRECTION_SLOTS[direction];
+        return (members.containsKey(slot) || (areaRecallSlot > 0 && slot == areaRecallSlot)) ? direction : -1;
+    }
+
+    private void renderAreaRecallCenterLabel(GuiGraphics graphics, int centerX, int centerY) {
+        Component label = Component.translatable("trulybestfriends.wheel.area_recall_label", areaRecallRange);
+        graphics.pose().pushPose();
+        try {
+            graphics.pose().translate(centerX, centerY + CENTER_NAME_Y_OFFSET, 0.0F);
+            graphics.pose().scale(CENTER_NAME_SCALE, CENTER_NAME_SCALE, 1.0F);
+            graphics.drawString(font, label, -font.width(label) / 2, 0, 0x5A1A7A, false);
+        } finally {
+            graphics.pose().popPose();
+        }
     }
 
     /** 与宠物列表一致的显示名称：存在 CustomName 时使用它，否则使用实体类型名称。 */
@@ -313,7 +369,7 @@ public final class SummonWheelScreen extends Screen {
             graphics.pose().translate(boxX, boxY, 0.0F);
             graphics.pose().scale(CENTER_NAME_SCALE, CENTER_NAME_SCALE, 1.0F);
             if (textWidth <= CENTER_NAME_MAX_TEXT_WIDTH) {
-                graphics.drawCenteredString(font, name, CENTER_NAME_MAX_TEXT_WIDTH / 2, 0, 0xFFFFFF);
+                graphics.drawString(font, name, (CENTER_NAME_MAX_TEXT_WIDTH - textWidth) / 2, 0, 0x1F1A14, false);
             } else {
                 int overflow = textWidth - CENTER_NAME_MAX_TEXT_WIDTH;
                 long elapsed = Math.floorMod(System.currentTimeMillis() - centerNameScrollStartMillis,
@@ -322,7 +378,7 @@ public final class SummonWheelScreen extends Screen {
                 int scrollOffset = movingElapsed <= 0 ? 0
                         : movingElapsed >= CENTER_NAME_SCROLL_MOVE_MS ? overflow
                         : (int) (overflow * movingElapsed / (float) CENTER_NAME_SCROLL_MOVE_MS);
-                graphics.drawString(font, name, -scrollOffset, 0, 0xFFFFFF);
+                graphics.drawString(font, name, -scrollOffset, 0, 0x1F1A14, false);
             }
         } finally {
             graphics.pose().popPose();
@@ -336,7 +392,7 @@ public final class SummonWheelScreen extends Screen {
         try {
             graphics.pose().translate(centerX, y, 0.0F);
             graphics.pose().scale(0.5F, 0.5F, 1.0F);
-            graphics.drawCenteredString(font, text, 0, 0, color);
+            graphics.drawString(font, text, -font.width(text) / 2, 0, color, false);
         } finally {
             graphics.pose().popPose();
         }
@@ -354,12 +410,28 @@ public final class SummonWheelScreen extends Screen {
 
     public void finishSelection() {
         if (completed) return;
+        if (isAreaRecallSelected()) {
+            completed = true;
+            PetWaypointTracker.dismissWithin(areaRecallRange);
+            PacketDistributor.sendToServer(new AreaRecallPacket(areaRecallRange));
+            SummonKeyHandler.completeWheel(this, null, -1);
+            return;
+        }
         completed = true;
         Map<Integer, UUID> members = SummonWheelData.selectedTeamSlots();
         UUID selected = selectedDirection >= 0 ? members.get(DIRECTION_SLOTS[selectedDirection]) : null;
         int slot = selected != null ? DIRECTION_SLOTS[selectedDirection] : -1;
         if (selected != null && !SummonWheelData.isSummonable(selected)) selected = null;
         SummonKeyHandler.completeWheel(this, selected, slot);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalDelta, double verticalDelta) {
+        if (isAreaRecallSelected() && verticalDelta != 0.0D) {
+            areaRecallRange = Mth.clamp(areaRecallRange + (verticalDelta > 0.0D ? 1 : -1), 1, 16);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, horizontalDelta, verticalDelta);
     }
 
     @Override
@@ -383,6 +455,15 @@ public final class SummonWheelScreen extends Screen {
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (SummonKeyHandler.matchesMouse(button)) {
+            finishSelection();
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
     }
 
     private boolean isOverBottle(double mouseX, double mouseY) {

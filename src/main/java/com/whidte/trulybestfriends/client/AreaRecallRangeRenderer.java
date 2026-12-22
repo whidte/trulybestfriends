@@ -33,14 +33,20 @@ public final class AreaRecallRangeRenderer {
     private AreaRecallRangeRenderer() {}
 
     public static void tick() {
-        if (!AreaRecallKeyHandler.isHolding()) return;
-
         Minecraft minecraft = Minecraft.getInstance();
+        double range;
+        if (AreaRecallKeyHandler.isHolding()) {
+            range = AreaRecallKeyHandler.currentRange();
+        } else if (minecraft.screen instanceof com.whidte.trulybestfriends.tab.SummonWheelScreen wheel
+                && wheel.isAreaRecallSelected()) {
+            range = wheel.currentAreaRecallRange();
+        } else {
+            return;
+        }
+
         ClientLevel level = minecraft.level;
         Player player = minecraft.player;
         if (level == null || player == null) return;
-
-        double range = AreaRecallKeyHandler.currentRange();
         int samples = Math.min(MAX_SAMPLE_COUNT,
                 Math.max(BASE_SAMPLE_COUNT, (int) Math.round(range * 12.0D)));
         double playerX = player.getX();

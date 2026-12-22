@@ -346,8 +346,8 @@ public final class ModularGolemsCompat {
         Path ownerDir = PetIOUtil.getOwnerDir(player);
         Map<UUID, Integer> teamSlotOrder = readSelectedTeamOrder(ownerDir);
         List<SummonCandidate> candidates = new ArrayList<>();
-        forEachActiveRecalledGolem(player, (petUuid, file, nbt) ->
-                candidates.add(new SummonCandidate(petUuid, file, nbt,
+        forEachActiveRecalledGolem(player,
+                (petUuid, file, nbt) -> candidates.add(new SummonCandidate(petUuid, file, nbt,
                         teamSlotOrder.getOrDefault(petUuid, Integer.MAX_VALUE),
                         PetIOUtil.priorityFrom(nbt), PetIOUtil.registeredAtFrom(nbt))));
         candidates.sort(Comparator.comparingInt((SummonCandidate c) -> c.teamSlot)
@@ -364,13 +364,16 @@ public final class ModularGolemsCompat {
 
     private static void forEachActiveRecalledGolem(ServerPlayer player, RecalledGolemVisitor visitor) {
         File[] files = listPetFiles(PetIOUtil.getOwnerDir(player));
-        if (files == null || files.length == 0) return;
+        if (files == null || files.length == 0)
+            return;
         ServerLevel level = player.serverLevel();
         for (File file : files) {
             UUID petUuid = parseUuid(file);
-            if (!isBoundForCompat(level, petUuid)) continue;
+            if (!isBoundForCompat(level, petUuid))
+                continue;
             CompoundTag nbt = readNbtQuiet(file);
-            if (nbt != null && isActiveRecalledGolem(nbt)) visitor.visit(petUuid, file, nbt);
+            if (nbt != null && isActiveRecalledGolem(nbt))
+                visitor.visit(petUuid, file, nbt);
         }
     }
 
@@ -467,7 +470,8 @@ public final class ModularGolemsCompat {
                     } else {
                         golem.spawnAtLocation(stack);
                     }
-                    if (!golem.isRemoved()) golem.discard();
+                    if (!golem.isRemoved())
+                        golem.discard();
                 }
             } catch (Throwable e) {
                 trulybestfriends.LOGGER.warn("ModularGolemsCompat.fallbackReturnToInventory fallback drop failed: {}",
@@ -518,19 +522,23 @@ public final class ModularGolemsCompat {
 
     /** 将指定玩家收容傀儡的节流回血快照立即落盘。 */
     public static void flushDirtyRegen(@Nullable UUID ownerUuid, @Nullable ServerLevel level) {
-        if (ownerUuid != null && level != null) flushDirtyRegenMatching(ownerUuid, level, "flush regen");
+        if (ownerUuid != null && level != null)
+            flushDirtyRegenMatching(ownerUuid, level, "flush regen");
     }
 
     /** 服务端停止时将全部收容傀儡的节流回血快照立即落盘。 */
     public static void flushAllDirtyRegen(@Nullable MinecraftServer server) {
-        if (server != null) flushDirtyRegenMatching(null, server.overworld(), "flush regen on stop");
+        if (server != null)
+            flushDirtyRegenMatching(null, server.overworld(), "flush regen on stop");
     }
 
     private static void flushDirtyRegenMatching(@Nullable UUID ownerFilter, ServerLevel level, String reason) {
-        if (DIRTY_REGEN_SNAPSHOTS.isEmpty()) return;
+        if (DIRTY_REGEN_SNAPSHOTS.isEmpty())
+            return;
         for (Map.Entry<UUID, DirtyRegenEntry> entry : DIRTY_REGEN_SNAPSHOTS.entrySet()) {
             DirtyRegenEntry dirty = entry.getValue();
-            if (ownerFilter != null && !ownerFilter.equals(dirty.ownerUuid())) continue;
+            if (ownerFilter != null && !ownerFilter.equals(dirty.ownerUuid()))
+                continue;
             if (DIRTY_REGEN_SNAPSHOTS.remove(entry.getKey(), dirty)) {
                 writePetState(dirty.file(), dirty.nbt(), level, entry.getKey(), reason);
             }
@@ -539,7 +547,8 @@ public final class ModularGolemsCompat {
 
     private static void seedOwnerRecalledGolems(ServerPlayer player) {
         UUID ownerUuid = player.getUUID();
-        if (!SEEDED_RECALLED_OWNERS.add(ownerUuid)) return;
+        if (!SEEDED_RECALLED_OWNERS.add(ownerUuid))
+            return;
         ServerLevel level = player.serverLevel();
         forEachActiveRecalledGolem(player, (petUuid, file, stored) -> {
             trackRecalledGolem(ownerUuid, petUuid);
@@ -744,8 +753,13 @@ public final class ModularGolemsCompat {
     @Nullable
     @SuppressWarnings("unchecked")
     private static <T> Predicate<T> getConfigFilter(Player player) {
-        if (configCardGetFilterMethod == null) return null;
-        try { return (Predicate<T>) configCardGetFilterMethod.invoke(null, player); } catch (Throwable ignored) { return null; }
+        if (configCardGetFilterMethod == null)
+            return null;
+        try {
+            return (Predicate<T>) configCardGetFilterMethod.invoke(null, player);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Map<UUID, Integer> readSelectedTeamOrder(Path ownerDir) {
