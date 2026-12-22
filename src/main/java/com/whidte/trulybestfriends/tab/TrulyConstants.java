@@ -1,15 +1,41 @@
 package com.whidte.trulybestfriends.tab;
 
+import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.ReviveCostResolver;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.core.registries.BuiltInRegistries;
+import org.jetbrains.annotations.Nullable;
 
-/** Shared layout constants, textures, and utility helpers used across the pet tab UI classes. */
+/** 宠物标签页各界面类共用的布局常量、纹理和工具辅助方法。 */
 final class TrulyConstants {
 
 	private TrulyConstants() {}
 
-	// --- Layout ---
+	// --- 布局 ---
+	/** 紧凑模式主面板默认尺寸。 */
+	static final int COMPACT_WIDTH = 176;
+	static final int COMPACT_HEIGHT = 166;
+	/** 全屏模式自适应主面板与屏幕边缘的安全边距（顶部额外为 L2Tabs 留出空间）。 */
+	static final int FULLSCREEN_MARGIN_X = 12;
+	static final int FULLSCREEN_MARGIN_TOP = 32;
+	static final int FULLSCREEN_MARGIN_BOTTOM = 12;
+	static final int FULLSCREEN_PANEL_PAD = 7;
+	static final int FULLSCREEN_PANE_GAP = 6;
+	static final int FULLSCREEN_LEFT_PANE_WIDTH = 150;
+	static final int FULLSCREEN_BUTTON_SIZE = 10;
+	static final int FULLSCREEN_TOOLBAR_HEIGHT = 14;
+	static final int FULLSCREEN_TOOLBAR_GAP = 2;
+	static final int FULLSCREEN_PREVIEW_BUTTON_COL_W = 20;
+	static final int FULLSCREEN_PREVIEW_BUTTON_GAP = 6;
+	static final int FULLSCREEN_PREVIEW_W = FULLSCREEN_LEFT_PANE_WIDTH
+			- FULLSCREEN_PREVIEW_BUTTON_COL_W - FULLSCREEN_PREVIEW_BUTTON_GAP;
+	static final int FULLSCREEN_SQUAD_HEADER_H = 100;
 	/** 宠物列表一页最多显示的条目数量。 */
 	static final int MAX_VISIBLE = 8;
 	/** 宠物列表每行显示的列数。 */
@@ -20,6 +46,8 @@ final class TrulyConstants {
 	static final int ENTRY_TEXTURE_WIDTH = 40;
 	/** 单个宠物条目的完整显示高度，与 pet_entry.png 中单帧高度一致。 */
 	static final int ENTRY_HEIGHT = 37;
+	/** 条目贴图九宫格的角片边长：四角固定 5×5，其余五片随条目尺寸拉伸。 */
+	static final int ENTRY_SLICE = 5;
 	/** 相邻两行宠物条目的纵向步长，比完整高度少 1 像素。 */
 	static final int ENTRY_ROW_STEP = ENTRY_HEIGHT - 1;
 	/** 相邻宠物条目的横向步长；比条目宽度少 1 像素以共用边框。 */
@@ -46,16 +74,36 @@ final class TrulyConstants {
 	static final int SEARCH_TOGGLE_SIZE = 12;
 	/** 模式切换按钮与筛选或搜索控件之间的水平间距。 */
 	static final int LIST_CONTROL_GAP_X = 2;
-	/** 放大镜模式切换按钮相对于标签页面板左边缘的 X 偏移。 */
-	static final int SEARCH_TOGGLE_OFFSET_X = LIST_PANEL_OFFSET_X;
-	/** 物种筛选器或搜索框相对于标签页面板左边缘的共享 X 偏移。 */
-	static final int LIST_MODE_CONTROL_OFFSET_X = SEARCH_TOGGLE_OFFSET_X + SEARCH_TOGGLE_SIZE + LIST_CONTROL_GAP_X;
 	/** 物种筛选器或搜索框的共享宽度。 */
 	static final int LIST_MODE_CONTROL_WIDTH = 60;
+	/** 主面板内深色列表框的右内边缘相对于标签页面板左边缘的 X 坐标（不含）。 */
+	static final int LIST_BOX_RIGHT = 171;
+	/** 排序方向按钮的边长，同时也是其贴图的原始尺寸。 */
+	static final int SORT_BUTTON_SIZE = 10;
+	/** 排序按钮与深色列表框右内边缘之间保留的留白。 */
+	static final int SORT_BUTTON_MARGIN_RIGHT = 1;
+	/** 排序方向按钮相对于标签页面板左边缘的 X 坐标。 */
+	static final int SORT_BUTTON_X = LIST_BOX_RIGHT - SORT_BUTTON_MARGIN_RIGHT - SORT_BUTTON_SIZE;
+	/** 排序方向按钮相对于标签页面板上边缘的 Y 坐标，与物种筛选器同高并在其内垂直居中。 */
+	static final int SORT_BUTTON_Y = LIST_CONTROLS_OFFSET_Y + (LIST_CONTROL_HEIGHT - SORT_BUTTON_SIZE) / 2;
+	/** 详情侧边栏开关按钮（位于列表控制栏左侧，与排序开关对称）。 */
+	static final int DETAILS_BUTTON_SIZE = SORT_BUTTON_SIZE;
+	static final int DETAILS_BUTTON_X = LIST_PANEL_OFFSET_X;
+	static final int DETAILS_BUTTON_Y = SORT_BUTTON_Y;
+	/** 放大镜模式切换按钮相对于标签页面板左边缘的 X 偏移（位于侧边栏开关右侧）。 */
+	static final int SEARCH_TOGGLE_OFFSET_X = DETAILS_BUTTON_X + DETAILS_BUTTON_SIZE + LIST_CONTROL_GAP_X;
+	/** 物种筛选器或搜索框相对于标签页面板左边缘的共享 X 偏移。 */
+	static final int LIST_MODE_CONTROL_OFFSET_X = SEARCH_TOGGLE_OFFSET_X + SEARCH_TOGGLE_SIZE + LIST_CONTROL_GAP_X;
+	/** 排序依据选择器的宽度，与物种筛选器保持一致以对齐同一排控件。 */
+	static final int SORT_MODE_SELECTOR_WIDTH = LIST_MODE_CONTROL_WIDTH;
+	/** 排序依据选择器与排序方向按钮之间的水平间距。 */
+	static final int SORT_MODE_SELECTOR_GAP_X = 2;
+	/** 排序依据选择器相对于标签页面板左边缘的 X 坐标，紧贴排序方向按钮左侧。 */
+	static final int SORT_MODE_SELECTOR_X = SORT_BUTTON_X - SORT_MODE_SELECTOR_GAP_X - SORT_MODE_SELECTOR_WIDTH;
 	/** 让左侧已选宠物信息始终显示在实体预览上方的 Z 深度。 */
 	static final int PET_INFO_OVERLAY_Z = 100;
 	/** 让物种下拉栏始终显示在所有宠物列表实体预览上方的 Z 深度。 */
-	static final int SPECIES_DROPDOWN_OVERLAY_Z = 200;
+	static final int LIST_DROPDOWN_OVERLAY_Z = 200;
 	/** 左侧已选宠物预览锚点相对于标签页面板左边缘的 X 偏移。 */
 	static final int ENTITY_PREVIEW_OFFSET_X = 35;
 	/** 左侧已选宠物预览锚点相对于标签页面板上边缘的 Y 偏移。 */
@@ -97,30 +145,32 @@ final class TrulyConstants {
 	static final int SUMMON_TO_PLAYER_Y = 49;
 	/** 召唤至玩家按钮的宽度。 */
 	static final int SUMMON_TO_PLAYER_W = 60;
+	/** 村民 276 风格的左侧详情侧边栏尺寸（右侧重叠 4px 覆盖主面板左边框）。 */
+	static final int DETAILS_SIDEBAR_WIDTH = 100;
+	static final int DETAILS_SIDEBAR_BG_WIDTH = 104;
+	static final int DETAILS_SIDEBAR_CONTENT_X = 5;
+	static final int DETAILS_SIDEBAR_CONTENT_Y = 18;
+	static final int DETAILS_SIDEBAR_CONTENT_W = 88;
+	static final int DETAILS_SIDEBAR_CONTENT_H = 140;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_X = 94;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_Y = 18;
+	static final int DETAILS_SIDEBAR_SCROLLBAR_H = 139;
 
-	/** Squad icon button size (square hitbox). */
-	static final int SQUAD_SIZE = 8;
-	/** Squad icon drawn size inside the hitbox (scaled from 8x8 source). */
-	static final int SQUAD_ICON_SIZE = 8;
-	/** Squad button X offset relative to the tab panel left edge (right of summon). */
-	static final int SQUAD_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W + 2;
-	/** Squad button Y offset relative to the tab panel top edge. */
-	static final int SQUAD_Y = SUMMON_TO_PLAYER_Y + (20 - SQUAD_SIZE) / 2;
-	/** Top-center 3x3 squad grid layout, shifted 6px right and 2px down. */
+	/** 顶部居中的 3x3 群体网格布局，向右偏移 6px、向下偏移 2px。 */
 	static final int SQUAD_GRID_SLOT_SIZE = 18;
 	static final int SQUAD_GRID_GAP = 4;
 	static final int SQUAD_GRID_STEP = SQUAD_GRID_SLOT_SIZE + SQUAD_GRID_GAP;
 	static final int SQUAD_GRID_SIZE = SQUAD_GRID_SLOT_SIZE * 3 + SQUAD_GRID_GAP * 2;
 	static final int SQUAD_GRID_X = (176 - SQUAD_GRID_SIZE) / 2 + 6;
 	static final int SQUAD_GRID_Y = 5 + 2;
-	/** Squad grid cells mapped to formation member slots (center cell unused). */
+	/** 群体网格单元格到编队成员槽位的映射（中心单元格未使用）。 */
 	static final int[] SQUAD_CELL_SLOTS = {2, 1, 5, 3, -1, 6, 4, 8, 7};
 	/** 群体召唤按钮放在单项按钮左侧 3px 处，并与单项按钮垂直居中对齐。 */
 	static final int SQUAD_SUMMON_BUTTON_SIZE = 20;
-	static final int SQUAD_SUMMON_X = SQUAD_X - 3 - SQUAD_SUMMON_BUTTON_SIZE;
-	static final int SQUAD_SUMMON_Y = SQUAD_Y + (SQUAD_SIZE - SQUAD_SUMMON_BUTTON_SIZE) / 2;
-	/** Team selector button occupying the center cell of the expanded 3x3 panel,
-	 *  with the expanded panel inset 4px right and 4px down from the tab page corner. */
+	static final int SQUAD_SUMMON_X = SUMMON_TO_PLAYER_X + SUMMON_TO_PLAYER_W - 1 - SQUAD_SUMMON_BUTTON_SIZE;
+	static final int SQUAD_SUMMON_Y = SUMMON_TO_PLAYER_Y;
+	/** 队伍选择按钮，占据展开的 3x3 面板中心单元格，
+	 *  展开面板相对于标签页角落向右内缩 4px、向下内缩 4px。 */
 	static final int TEAM_SELECTOR_BUTTON_SIZE = 18;
 	static final int TEAM_SELECTOR_PANEL_WIDTH = 58;
 	static final int TEAM_SELECTOR_PANEL_HEIGHT = 63;
@@ -134,12 +184,12 @@ final class TrulyConstants {
 	static final int TEAM_SELECTOR_FRAME_HOVERED_V = 78;
 	static final int TEAM_SELECTOR_FRAME_DISABLED_V = 96;
 
-	// --- Scale / Rotation ---
+	// --- 缩放 / 旋转 ---
 	/** 普通宠物模型在界面中渲染时使用的基础缩放值。 */
 	static final float BASE_SCALE = 17f;
 	/** 列表条目中的宠物预览相对于基础缩放值的比例。 */
 	static final float LIST_ENTRY_SCALE_RATIO = 26f / 50f;
-	/** Squad slot pet rendering scale relative to the pet-list entry scale. */
+	/** 群体槽位宠物渲染缩放相对于宠物列表条目缩放的比例。 */
 	static final float SQUAD_PET_SCALE_RATIO = LIST_ENTRY_SCALE_RATIO / 2f;
 	/** 宠物模型默认的水平旋转输入值，用于确定初始朝向。 */
 	static final float DEFAULT_ROT_X = -37f;
@@ -153,23 +203,23 @@ final class TrulyConstants {
 	static final int REFERENCE_WINDOW_WIDTH = 1920;
 	/** 请求刷新已选宠物数据的间隔，单位为游戏刻。 */
 	static final int REFRESH_INTERVAL = 20;
-	/** Prevents client action buttons from sending duplicate packets on adjacent ticks. */
+	/** 防止客户端操作按钮在相邻 tick 上重复发送数据包。 */
 	static final int BUTTON_COOLDOWN_TICKS = 5;
 	/** 生命恢复按钮的正方形边长。 */
 	static final int HEAL_BUTTON_SIZE = 18;
-	// --- Textures ---
+	// --- 纹理 ---
 	/** 标签页主面板背景纹理。 */
 	static final ResourceLocation TEXTURE =
 			new ResourceLocation("truly_best_friends", "textures/gui/empty.png");
 	/** 从主面板中拆分出的左上宠物预览背景。 */
 	static final ResourceLocation PET_PREVIEW_BACKGROUND =
 			new ResourceLocation("truly_best_friends", "textures/gui/pet_preview_background.png");
-	/** Vanilla recipe book texture containing the search icon used by the list mode toggle. */
+	/** 原版配方书纹理，其中包含列表模式切换按钮使用的搜索图标。 */
 	static final ResourceLocation RECIPE_BOOK_TEXTURE =
 			new ResourceLocation("minecraft", "textures/gui/recipe_book.png");
 	/** 原版生命恢复效果图标纹理。 */
 	static final ResourceLocation REGENERATION_ICON = new ResourceLocation("minecraft", "textures/mob_effect/regeneration.png");
-	/** Bundled copies of the vanilla 1.21.1 Realms close-button sprites for 1.20.1. */
+	/** 为 1.20.1 打包附带的原版 1.21.1 Realms 关闭按钮 sprite 副本。 */
 	static final ResourceLocation DELETE_ICON_TEXTURE = new ResourceLocation(
 			"truly_best_friends", "textures/gui/cross_button.png");
 	static final ResourceLocation DELETE_ICON_HIGHLIGHTED_TEXTURE = new ResourceLocation(
@@ -187,48 +237,99 @@ final class TrulyConstants {
 	static final ResourceLocation VILLAGER_TEXTURE = new ResourceLocation("minecraft", "textures/gui/container/villager2.png");
 	/** 宠物列表条目纹理，纵向包含普通态和选中态。 */
 	static final ResourceLocation PET_ENTRY = new ResourceLocation("truly_best_friends", "textures/gui/pet_entry.png");
-	/** Squad button icon. */
-	static final ResourceLocation SQUAD_ICON =
-			new ResourceLocation("truly_best_friends", "textures/gui/squad.png");
-	/** Squad button hover highlight ring. */
-	static final ResourceLocation SQUAD_BORDER =
-			new ResourceLocation("truly_best_friends", "textures/gui/border.png");
-	/** 单项模式按钮图标。 */
-	static final ResourceLocation DETAILS_ICON =
-			new ResourceLocation("truly_best_friends", "textures/gui/details.png");
-	/** Squad formation slot texture. */
+	/** 列表升序排列按钮图标。 */
+	static final ResourceLocation SORT_ASCENDING_ICON =
+			new ResourceLocation("truly_best_friends", "textures/gui/sort_ascending.png");
+	/** 列表降序排列按钮图标。 */
+	static final ResourceLocation SORT_DESCENDING_ICON =
+			new ResourceLocation("truly_best_friends", "textures/gui/sort_descending.png");
+	/** 10x10 图标按钮使用的悬停高亮边框。 */
+	static final ResourceLocation BORDER_10 =
+			new ResourceLocation("truly_best_friends", "textures/gui/border_10.png");
+	/** 详情侧边栏展开/收起按钮图标。 */
+	static final ResourceLocation SIDEBAR_OPEN_ICON =
+			new ResourceLocation("truly_best_friends", "textures/gui/sidebar_open.png");
+	static final ResourceLocation SIDEBAR_CLOSE_ICON =
+			new ResourceLocation("truly_best_friends", "textures/gui/sidebar_close.png");
+	/** 全屏 / 退出全屏视图切换按钮图标。 */
+	static final ResourceLocation FULLSCREEN_ENTER_ICON = guiTexture("fullscreen_enter");
+	static final ResourceLocation FULLSCREEN_EXIT_ICON = guiTexture("fullscreen_exit");
+	/** 1.20.1 九宫格贴图（由 RenderHelper.blitNineSlice 绘制）。 */
+	static final ResourceLocation PANEL_BG_TEXTURE = guiTexture("panel_bg");
+	static final ResourceLocation INSET_BG_TEXTURE = guiTexture("inset_bg");
+	static final ResourceLocation PREVIEW_BG_TEXTURE = guiTexture("preview_bg");
+	/** 群体编队槽位纹理。 */
 	static final ResourceLocation SQUAD_SLOT =
 			new ResourceLocation("truly_best_friends", "textures/gui/slot.png");
-	/** Light slot fill used for the selected team and unavailable empty squad slots. */
+	/** 用于已选队伍和不可用空群体槽位的浅色填充。 */
 	static final ResourceLocation PLACEHOLDER =
 			new ResourceLocation("truly_best_friends", "textures/gui/placeholder.png");
-	/** Empty-slot add icon shown when a list pet is selected and the team is not full. */
+	/** 当列表中选中宠物且队伍未满时显示的空槽位添加图标。 */
 	static final ResourceLocation PLUS_SIGN =
 			new ResourceLocation("truly_best_friends", "textures/gui/plus_sign.png");
-	/** Vanilla bundle tooltip assembled into a fixed 3x3 team selector background. */
+	/** 由原版 bundle 悬浮提示拼装而成的固定 3x3 队伍选择器背景。 */
 	static final ResourceLocation TEAM_SELECTOR_BACKGROUND =
 			new ResourceLocation("truly_best_friends", "textures/gui/bundle_tooltip_3x3.png");
-	/** Squad summon button icon. */
-	static final ResourceLocation SQUAD_SUMMON_ICON =
-			new ResourceLocation("truly_best_friends", "textures/gui/release_bottle.png");
+	static ResourceLocation guiTexture(String name) {
+		return new ResourceLocation("truly_best_friends", "textures/gui/" + name + ".png");
+	}
 
-	// --- Utility ---
+	static final ResourceLocation WORLD_IN_A_BOTTLE_ICON = guiTexture("world_in_a_bottle");
+	static final ResourceLocation RELEASE_BOTTLE_ICON = guiTexture("release_bottle");
+	static final ResourceLocation ABSORPTION_BOTTLE_ICON = guiTexture("absorption_bottle");
 
-	/** Discard a preview entity from the client world. */
+	/** 群体召唤按钮图标。 */
+	static final ResourceLocation SQUAD_SUMMON_ICON = RELEASE_BOTTLE_ICON;
+
+	// --- 工具 ---
+	static boolean isDeadNbt(@Nullable CompoundTag nbt) {
+		return nbt != null && nbt.contains("Health") && nbt.getFloat("Health") <= 0.0F;
+	}
+
+	@Nullable
+	static Item resolveReviveItem(ReviveCostResolver.ReviveCost cost) {
+		ResourceLocation itemId = ResourceLocation.tryParse(cost.itemId());
+		Item item = itemId != null ? BuiltInRegistries.ITEM.get(itemId) : null;
+		return item == null || item == Items.AIR ? null : item;
+	}
+
+	static Component dimensionDisplayName(String dimKey) {
+		if (dimKey == null || dimKey.isEmpty()) {
+			return Component.translatable("trulybestfriends.location.unknown");
+		}
+		String name = Config.getDimensionDisplayName(dimKey);
+		return Component.literal(name != null ? name : dimKey);
+	}
+
+	/** 从客户端世界中丢弃一个预览实体。 */
 	static void discardPreviewEntity(LivingEntity entity) {
 		if (entity != null && entity.isAlive()) {
 			entity.discard();
 		}
 	}
 
-	/** Set xRot bypassing the per-entity xRotO syncing. */
-	static void setXRotUnclamped(Entity entity, float value) {
-		try {
-			var f = Entity.class.getDeclaredField("xRot");
-			f.setAccessible(true);
-			f.setFloat(entity, value);
-		} catch (Exception e) {
-			entity.setXRot(value);
+	/** 设置 xRot，绕过每个实体的 xRotO 同步。 */
+	private static final java.lang.reflect.Field ENTITY_X_ROT = resolveXRotField();
+
+	private static java.lang.reflect.Field resolveXRotField() {
+		for (String name : new String[] { "f_19858_", "xRot" }) {
+			try {
+				var f = Entity.class.getDeclaredField(name);
+				f.setAccessible(true);
+				return f;
+			} catch (Exception ignored) {}
 		}
+		return null;
+	}
+
+	/** 设置 xRot，绕过每个实体的 xRotO 同步。 */
+	static void setXRotUnclamped(Entity entity, float value) {
+		if (ENTITY_X_ROT != null) {
+			try {
+				ENTITY_X_ROT.setFloat(entity, value);
+				return;
+			} catch (Exception ignored) {}
+		}
+		entity.setXRot(value);
 	}
 }

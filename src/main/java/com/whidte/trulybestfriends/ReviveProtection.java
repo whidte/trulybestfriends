@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Server-side registry for the short absolute-damage immunity granted after revival. */
+/** 服务端注册表，用于管理复活后授予的短暂绝对伤害免疫。 */
 public final class ReviveProtection {
     private static final Map<UUID, Protection> PROTECTIONS = new ConcurrentHashMap<>();
 
@@ -21,6 +21,7 @@ public final class ReviveProtection {
     }
 
     public static boolean blocksDamage(LivingEntity entity) {
+        if (PROTECTIONS.isEmpty()) return false;
         MinecraftServer server = entity.getServer();
         if (server == null) return false;
         Protection protection = PROTECTIONS.get(entity.getUUID());
@@ -35,6 +36,9 @@ public final class ReviveProtection {
     }
 
     public static void tick(MinecraftServer server) {
+        // 空表时 removeIf 没有副作用；提前返回同时消除 ConcurrentHashMap
+        // 容量不收缩（表永不缩小）导致的固定扫描开销与每 tick 的对象分配。
+        if (PROTECTIONS.isEmpty()) return;
         long currentTick = server.overworld().getGameTime();
         PROTECTIONS.entrySet().removeIf(entry ->
                 entry.getValue().server() == server

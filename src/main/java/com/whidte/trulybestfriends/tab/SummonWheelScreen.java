@@ -2,7 +2,10 @@ package com.whidte.trulybestfriends.tab;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
+import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.PetTeamData;
 import com.whidte.trulybestfriends.network.SummonTeamPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
@@ -14,81 +17,143 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.core.registries.BuiltInRegistries;
-import org.joml.Quaternionf;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
-import static com.whidte.trulybestfriends.tab.RenderHelper.buildMultipartPose;
-import static com.whidte.trulybestfriends.tab.RenderHelper.detectMultipartYBase;
-import static com.whidte.trulybestfriends.tab.RenderHelper.applyPreviewRotation;
-import static com.whidte.trulybestfriends.tab.RenderHelper.isMultipartPreview;
-import static com.whidte.trulybestfriends.tab.RenderHelper.multipartPitchRadians;
-import static com.whidte.trulybestfriends.tab.RenderHelper.renderEntityInInventory;
+import static com.whidte.trulybestfriends.tab.RenderHelper.renderDefaultPreview;
+import static com.whidte.trulybestfriends.tab.RenderHelper.withBlend;
+import static com.whidte.trulybestfriends.tab.RenderHelper.withScissor;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.ABSORPTION_BOTTLE_ICON;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.BASE_SCALE;
-import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_X;
-import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_Y;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.LIST_ENTRY_SCALE_RATIO;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.RELEASE_BOTTLE_ICON;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.WORLD_IN_A_BOTTLE_ICON;
+import static com.whidte.trulybestfriends.tab.TrulyConstants.guiTexture;
 
-/** Hold-to-select radial screen for the eight members of the current formation team. */
+/** 用于当前编队队伍八名成员的按住选择式轮盘界面。 */
 public final class SummonWheelScreen extends Screen {
-    private static final ResourceLocation WHEEL = new ResourceLocation(
-            "truly_best_friends", "textures/gui/wheel.png");
-    private static final ResourceLocation POINTER = new ResourceLocation(
-            "truly_best_friends", "textures/gui/wheel_pointer.png");
-    private static final ResourceLocation IMPERIAL_ORDER = new ResourceLocation(
-            "truly_best_friends", "textures/gui/imperial_order.png");
-    private static final ResourceLocation WORLD_IN_A_BOTTLE = new ResourceLocation(
-            "truly_best_friends", "textures/gui/world_in_a_bottle.png");
-    private static final ResourceLocation RELEASE_BOTTLE = new ResourceLocation(
-            "truly_best_friends", "textures/gui/release_bottle.png");
-    private static final int WHEEL_SIZE = 90;
+    private static final ResourceLocation WHEEL = guiTexture("wheel");
+    private static final ResourceLocation POINTER = guiTexture("wheel_pointer");
+    private static final ResourceLocation IMPERIAL_ORDER = guiTexture("imperial_order");
+    private static final ResourceLocation RADIAL_BACKGROUND = guiTexture("radial_background");
+    private static final int WHEEL_SIZE = 100;
+    /**
+     * 未选中方向的压暗系数。0.35 会让外圈在夜晚与洞穴地形上几乎看不见，
+     * 0.62 又让选中段与未选中段分辨不出来，取中间值。
+     */
+    private static final float POINTER_DIM = 0.50F;
+    /** 未选中槽位宠物的亮度系数：保证可辨识度，同时与选中状态（1.0）拉开明暗差异。 */
+    private static final float UNSELECTED_PET_BRIGHTNESS = 0.60F;
+    private static final int RADIAL_BACKGROUND_TEXTURE_SIZE = 128;
     private static final int IMPERIAL_ORDER_SIZE = 50;
     private static final int CENTER_BOTTLE_SIZE = 16;
     private static final int SLOT_SIZE = 40;
     private static final int DEAD_ZONE_RADIUS = 18;
+    /**
+     * 中心宠物名的缩放。原生字形行高 9px，0.75 之后约 6.75px：比全尺寸小一档，中文仍能辨认，
+     * 又和下方 0.5 倍的提示文字拉开层次。
+     */
+    private static final float CENTER_NAME_SCALE = 0.75F;
+    /**
+     * 名字遮挡框的宽度（屏幕像素）：中心徽记边长 50 左右各内缩 3px，即 44。
+     */
     private static final int CENTER_NAME_MAX_WIDTH = 44;
+    /**
+     * 名字的最大宽度，单位是**字体单位**（即未缩放时的像素），由屏宽除以缩放反推：
+     * 44 / 0.75 ≈ 58.7，取 58，渲染后 43.5px。
+     */
+    private static final int CENTER_NAME_MAX_TEXT_WIDTH = (int) (CENTER_NAME_MAX_WIDTH / CENTER_NAME_SCALE);
+    /** 名字块顶边相对轮盘中心的下移量。缩到 0.75 后底边仍在 cy+11，与下方提示文字齐平。 */
+    private static final int CENTER_NAME_Y_OFFSET = 4;
+    private static final long CENTER_NAME_SCROLL_START_WAIT_MS = 1000L;
+    private static final long CENTER_NAME_SCROLL_MOVE_MS = 4000L;
+    private static final long CENTER_NAME_SCROLL_END_WAIT_MS = 1000L;
+    private static final long CENTER_NAME_SCROLL_CYCLE_MS = CENTER_NAME_SCROLL_START_WAIT_MS
+            + CENTER_NAME_SCROLL_MOVE_MS + CENTER_NAME_SCROLL_END_WAIT_MS;
+    /**
+     * 取消提示相对轮盘中心的下移量。八个宠物槽外移后，下方槽的下沿到 85，
+     * 这里必须一起下移，否则文字会压到槽上。
+     */
+    private static final int CANCEL_TEXT_Y_OFFSET = 89;
     private static final int[] DIRECTION_SLOTS = {1, 5, 6, 7, 8, 4, 3, 2};
+    /**
+     * 八个方向的宠物槽中心相对轮盘中心的偏移，从「上」起顺时针。
+     * 轴向 65 / 对角 53（原 62 / 50，各向外推 3）：外推后轴向槽的内沿落在 oct_d 45、
+     * 对角槽的内角落在 oct_d 46.7，都让开了外环的环带（40.4~43.4），槽不再被环压住。
+     */
     private static final int[][] SLOT_OFFSETS = {
-            {0, -62}, {50, -50}, {62, 0}, {50, 50},
-            {0, 62}, {-50, 50}, {-62, 0}, {-50, -50}
+            {0, -65}, {53, -53}, {65, 0}, {53, 53},
+            {0, 65}, {-53, 53}, {-65, 0}, {-53, -53}
     };
+    /**
+     * 八个方向各自在 100×100 贴图空间里的重绘范围，顺序与 {@link #DIRECTION_SLOTS} 一致。
+     * 每块必须覆盖该方向（含其外圈节点）的全部像素、且不含任何相邻方向的像素：
+     * 八边形在顶点处是 45° 折角，框放宽一点就会顺带点亮邻边的一截。
+     * 这组值由开发期脚本 analyze_clips.py 按贴图反推并验证（自身覆盖 100%、越界 0）。
+     */
     private static final int[][] POINTER_CLIPS = {
-            {33, 0, 57, 18}, {57, 15, 76, 32}, {72, 33, 90, 57}, {57, 57, 76, 75},
-            {33, 72, 57, 90}, {14, 57, 32, 75}, {0, 33, 18, 57}, {14, 15, 32, 32}
+            {33, 5, 67, 12}, {68, 7, 93, 32}, {88, 33, 95, 67}, {68, 68, 93, 93},
+            {33, 88, 67, 95}, {7, 68, 32, 93}, {5, 33, 12, 67}, {7, 7, 32, 32}
     };
-    private static final Quaternionf NORMAL_QUAT = new Quaternionf().rotateZ((float) Math.PI)
-            .rotateX(DEFAULT_ROT_Y * 20.0F * ((float) Math.PI / 180F));
-    private static final Quaternionf NORMAL_QUAT_PITCH = new Quaternionf()
-            .rotateX(DEFAULT_ROT_Y * 20.0F * ((float) Math.PI / 180F));
-    private static final Quaternionf MULTIPART_QUAT_PITCH = new Quaternionf()
-            .rotateX(-DEFAULT_ROT_Y * 20.0F * ((float) Math.PI / 180F));
-    private static final Map<String, Quaternionf> MULTIPART_QUATS = new ConcurrentHashMap<>();
 
-    private final Map<UUID, LivingEntity> previewEntities = new HashMap<>();
+    private final PreviewEntityCache previewCache = new PreviewEntityCache();
     private final KeyMapping[] movementKeys;
     private final boolean[] movementKeysHeldOnOpen;
+    /**
+     * 上一次推给原版的物理按下状态，用来把同步改成「边沿触发」。
+     * 界面打开时原版不再更新 KeyMapping，这些键只能由本类自己轮询 GLFW。
+     * 本版本的潜行 / 疾跑是普通 KeyMapping（置位幂等），但同一份代码也要对切换型映射
+     * （ToggleKeyMapping，它的 setDown(true) 语义是翻转）成立，所以只在 true↔false
+     * 变化的那一下推一次：普通映射幂等，切换型映射正好对应「一次按下 = 一次翻转、
+     * 松开不动作」。
+     */
+    private final boolean[] movementKeysRawDown;
+    /**
+     * 打开界面前的按键冲突上下文，关闭时还原。
+     * Forge 在 {@code Options.setForgeKeybindProperties()} 里把 keyUp / keyJump / keyShift /
+     * keySprint 这些移动类按键统统设成 {@code KeyConflictContext.IN_GAME}，而它的
+     * {@code isActive()} 就是「当前没有界面打开」。{@code KeyMapping.isDown()} 是
+     * {@code isDown && isConflictContextAndModifierActive()}，所以界面一打开，无论 isDown
+     * 字段是什么，这两个键的 isDown() 都恒为 false —— 只把状态写进映射没有任何效果。
+     * 界面前进 / 跳跃之所以还能用，是因为它们由 MovementInputUpdateEvent 直接写进 Input。
+     */
     private int selectedDirection = -1;
+    private int activeAreaRecallSlot;
+    private int areaRecallRange = Mth.clamp(Config.areaRecallDefaultRange, 1, 16);
+    private UUID centerNamePet;
+    private long centerNameScrollStartMillis;
     private boolean completed;
+
+    public boolean isAreaRecallSelected() {
+        return !completed && selectedDirection >= 0 && activeAreaRecallSlot > 0
+                && DIRECTION_SLOTS[selectedDirection] == activeAreaRecallSlot;
+    }
+
+    public int currentAreaRecallRange() {
+        return areaRecallRange;
+    }
 
     public SummonWheelScreen() {
         super(Component.translatable("key.trulybestfriends.summon_wheel"));
         Minecraft minecraft = Minecraft.getInstance();
+        // 潜行与疾跑也必须纳入：KeyboardHandler 只在 screen == null 时才把按下的键写进
+        // KeyMapping，界面一打开这两个键就再也不会被置位，潜行与疾跑会彻底失效。
         movementKeys = new KeyMapping[]{
                 minecraft.options.keyUp, minecraft.options.keyDown,
                 minecraft.options.keyLeft, minecraft.options.keyRight,
-                minecraft.options.keyJump
+                minecraft.options.keyJump,
+                minecraft.options.keyShift, minecraft.options.keySprint
         };
         movementKeysHeldOnOpen = new boolean[movementKeys.length];
+        movementKeysRawDown = new boolean[movementKeys.length];
+        long window = minecraft.getWindow().getWindow();
         for (int i = 0; i < movementKeys.length; i++) {
             movementKeysHeldOnOpen[i] = movementKeys[i].isDown();
+            movementKeysRawDown[i] = isPhysicallyDown(window, movementKeys[i]);
         }
     }
 
@@ -98,8 +163,16 @@ public final class SummonWheelScreen extends Screen {
         if (minecraft != null && minecraft.player != null) {
             minecraft.player.playSound(SoundEvents.BOOK_PAGE_TURN, 1.0F, 1.0F);
         }
+        // Minecraft.setScreen 会先 KeyMapping.releaseAll() 把所有映射清零，所以要把打开
+        // 瞬间仍按住的键补回去。已经仍是按下的不能再推：切换型映射的 release() 内部
+        // setDown(false) 不生效、状态本来就保留着，重复置位等于把它反向切掉。
+        // 另外这两个键必须先换掉冲突上下文，否则 isDown() 恒为 false，见 shiftConflictContext。
+        // Fabric / 原版没有 KeyConflictContext，保持边沿触发同步即可。
         for (int i = 0; i < movementKeys.length; i++) {
-            movementKeys[i].setDown(movementKeysHeldOnOpen[i]);
+            if (movementKeysHeldOnOpen[i] && !movementKeys[i].isDown()) {
+                movementKeysRawDown[i] = true;
+                movementKeys[i].setDown(true);
+            }
         }
         syncMovementKeys();
     }
@@ -112,26 +185,42 @@ public final class SummonWheelScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(graphics);
+        this.renderWheelBackground(graphics);
         int centerX = width / 2;
         int centerY = height / 2;
         Map<Integer, UUID> members = SummonWheelData.selectedTeamSlots();
-        selectedDirection = directionAt(mouseX - centerX, mouseY - centerY, members);
+        activeAreaRecallSlot = SummonWheelData.selectedTeamAreaRecallSlot();
+        selectedDirection = directionAt(mouseX - centerX, mouseY - centerY, members, activeAreaRecallSlot);
 
         for (int direction = 0; direction < DIRECTION_SLOTS.length; direction++) {
-            UUID uuid = members.get(DIRECTION_SLOTS[direction]);
-            if (uuid == null) continue;
+            int slot = DIRECTION_SLOTS[direction];
+            UUID uuid = members.get(slot);
             int slotX = centerX + SLOT_OFFSETS[direction][0] - SLOT_SIZE / 2;
             int slotY = centerY + SLOT_OFFSETS[direction][1] - SLOT_SIZE / 2;
-            LivingEntity entity = previewEntity(uuid);
-            if (entity != null) {
-                if (direction == selectedDirection) {
-                    renderSelectedBorder(graphics, slotX, slotY);
+            if (uuid != null) {
+                LivingEntity entity = previewEntity(uuid);
+                if (entity != null) {
+                    if (direction == selectedDirection) {
+                        graphics.renderOutline(slotX, slotY, SLOT_SIZE, SLOT_SIZE, 0xFFFFFFFF);
+                    }
+                    float brightness = direction == selectedDirection ? 1.0F : UNSELECTED_PET_BRIGHTNESS;
+                    RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
+                    try {
+                        renderPet(graphics, slotX, slotY, entity);
+                    } finally {
+                        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                    }
                 }
-                float brightness = direction == selectedDirection ? 1.0F : 0.35F;
+            } else if (activeAreaRecallSlot > 0 && slot == activeAreaRecallSlot) {
+                if (direction == selectedDirection) {
+                    graphics.renderOutline(slotX, slotY, SLOT_SIZE, SLOT_SIZE, 0xFFFFFFFF);
+                }
+                float brightness = direction == selectedDirection ? 1.0F : UNSELECTED_PET_BRIGHTNESS;
                 RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
                 try {
-                    renderPet(graphics, slotX, slotY, entity);
+                    withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
+                            slotX + (SLOT_SIZE - 24) / 2, slotY + (SLOT_SIZE - 24) / 2,
+                            0, 0, 24, 24, 24, 24));
                 } finally {
                     RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
                 }
@@ -143,46 +232,60 @@ public final class SummonWheelScreen extends Screen {
         graphics.pose().pushPose();
         graphics.pose().translate(0.0F, 0.0F, 100.0F);
         try {
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            try {
+            // 这三层贴图都带 alpha（wheel_pointer 的方形节点斜面是 40% / 50% 的半透明高光与阴影）。
+            // 1.21.1 的 GuiGraphics.innerBlit(ResourceLocation, ...) 是立即绘制、不经过 RenderType，
+            // 也不自己开关混合（1.20.1 的同名方法会自行 enable/disable），混合状态完全取决于此处的
+            // 全局设置；而 position_tex 着色器只丢弃 a==0 的像素，其余 alpha 在未开混合时被当成
+            // 不透明 ⇒ 斜面会显示成实心白块与实心黑块。
+            withBlend(() -> {
                 graphics.blit(IMPERIAL_ORDER,
                         centerX - IMPERIAL_ORDER_SIZE / 2, centerY - IMPERIAL_ORDER_SIZE / 2,
                         0, 0, IMPERIAL_ORDER_SIZE, IMPERIAL_ORDER_SIZE,
                         IMPERIAL_ORDER_SIZE, IMPERIAL_ORDER_SIZE);
-            } finally {
-                RenderSystem.disableBlend();
-            }
-            RenderSystem.setShaderColor(0.35F, 0.35F, 0.35F, 1.0F);
-            graphics.blit(POINTER, wheelX, wheelY, 0, 0, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE);
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            if (selectedDirection >= 0) {
-                int[] clip = POINTER_CLIPS[selectedDirection];
-                graphics.enableScissor(wheelX + clip[0], wheelY + clip[1], wheelX + clip[2], wheelY + clip[3]);
+                RenderSystem.setShaderColor(POINTER_DIM, POINTER_DIM, POINTER_DIM, 1.0F);
                 try {
                     graphics.blit(POINTER, wheelX, wheelY, 0, 0,
                             WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE);
                 } finally {
-                    graphics.disableScissor();
+                    RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
                 }
-            }
-            graphics.blit(WHEEL, wheelX, wheelY, 0, 0, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE);
+                if (selectedDirection >= 0) {
+                    int[] clip = POINTER_CLIPS[selectedDirection];
+                    withScissor(graphics, wheelX + clip[0], wheelY + clip[1],
+                            wheelX + clip[2], wheelY + clip[3],
+                            () -> graphics.blit(POINTER, wheelX, wheelY, 0, 0,
+                                    WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE));
+                }
+                graphics.blit(WHEEL, wheelX, wheelY, 0, 0,
+                        WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE, WHEEL_SIZE);
+            });
             if (selectedDirection >= 0) {
-                UUID selected = members.get(DIRECTION_SLOTS[selectedDirection]);
-                if (selected != null) {
-                    LivingEntity entity = previewEntity(selected);
-                    if (entity != null) {
-                        renderPet(graphics, centerX - SLOT_SIZE / 2,
-                                centerY - SLOT_SIZE / 2 - 10, entity);
-                    }
-                    renderCenterName(graphics, petName(selected), centerX, centerY);
+                if (isAreaRecallSelected()) {
+                    withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
+                            centerX - CENTER_BOTTLE_SIZE / 2, centerY - CENTER_BOTTLE_SIZE / 2 - 10,
+                            0, 0, CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE,
+                            CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE));
+                    renderAreaRecallCenterLabel(graphics, centerX, centerY);
                     renderHalfSizeCentered(graphics,
-                            Component.translatable("trulybestfriends.wheel.release_summon"),
-                            centerX, centerY + 11, 0xAAAAAA);
+                            Component.translatable("trulybestfriends.wheel.release_area_recall"),
+                            centerX, centerY + 11, 0x4A4238);
+                } else {
+                    UUID selected = members.get(DIRECTION_SLOTS[selectedDirection]);
+                    if (selected != null) {
+                        LivingEntity entity = previewEntity(selected);
+                        if (entity != null) {
+                            renderPet(graphics, centerX - SLOT_SIZE / 2,
+                                    centerY - SLOT_SIZE / 2 - 10, entity);
+                        }
+                        renderCenterName(graphics, petName(selected), centerX, centerY, selected);
+                        renderHalfSizeCentered(graphics,
+                                Component.translatable("trulybestfriends.wheel.release_summon"),
+                                centerX, centerY + 11, 0x4A4238);
+                    }
                 }
             } else {
                 boolean bottleHovered = isOverBottle(mouseX, mouseY);
-                graphics.blit(bottleHovered ? RELEASE_BOTTLE : WORLD_IN_A_BOTTLE,
+                graphics.blit(bottleHovered ? RELEASE_BOTTLE_ICON : WORLD_IN_A_BOTTLE_ICON,
                         centerX - CENTER_BOTTLE_SIZE / 2, centerY - CENTER_BOTTLE_SIZE / 2 - 10,
                         0, 0, CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE,
                         CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE);
@@ -190,120 +293,135 @@ public final class SummonWheelScreen extends Screen {
                         Component.translatable(bottleHovered
                                 ? "trulybestfriends.wheel.summon_team"
                                 : "trulybestfriends.wheel.select_pet"),
-                        centerX, centerY + 11, 0xAAAAAA);
+                        centerX, centerY + 11, 0x4A4238);
             }
             renderHalfSizeCentered(graphics,
                     Component.translatable("trulybestfriends.wheel.cancel"),
-                    centerX, centerY + 86, 0xFFFFFF);
+                    centerX, centerY + CANCEL_TEXT_Y_OFFSET, 0xFFFFFF);
         } finally {
             RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
             graphics.pose().popPose();
         }
     }
 
-    private int directionAt(double dx, double dy, Map<Integer, UUID> members) {
+    /** 径向底图按 1:1 绘制（128×128），只在中心垫一层柔光，不做放大。 */
+    private void renderWheelBackground(GuiGraphics graphics) {
+        int centerX = width / 2;
+        int centerY = height / 2;
+        int left = centerX - RADIAL_BACKGROUND_TEXTURE_SIZE / 2;
+        int top = centerY - RADIAL_BACKGROUND_TEXTURE_SIZE / 2;
+        withBlend(() -> graphics.blit(RADIAL_BACKGROUND, left, top, 0, 0,
+                RADIAL_BACKGROUND_TEXTURE_SIZE, RADIAL_BACKGROUND_TEXTURE_SIZE,
+                RADIAL_BACKGROUND_TEXTURE_SIZE, RADIAL_BACKGROUND_TEXTURE_SIZE));
+    }
+
+    private int directionAt(double dx, double dy, Map<Integer, UUID> members, int areaRecallSlot) {
         if (dx * dx + dy * dy < DEAD_ZONE_RADIUS * DEAD_ZONE_RADIUS) return -1;
         double clockwiseFromNorth = Math.atan2(dx, -dy);
         int direction = Math.floorMod((int) Math.floor(
                 (clockwiseFromNorth + Math.PI / 8.0) / (Math.PI / 4.0)), 8);
-        return members.containsKey(DIRECTION_SLOTS[direction]) ? direction : -1;
+        int slot = DIRECTION_SLOTS[direction];
+        return (members.containsKey(slot) || (areaRecallSlot > 0 && slot == areaRecallSlot)) ? direction : -1;
     }
 
-    /** Display name matching the pet list: CustomName when present, else entity type name. */
+    private void renderAreaRecallCenterLabel(GuiGraphics graphics, int centerX, int centerY) {
+        Component label = Component.translatable("trulybestfriends.wheel.area_recall_label", areaRecallRange);
+        graphics.pose().pushPose();
+        try {
+            graphics.pose().translate(centerX, centerY + CENTER_NAME_Y_OFFSET, 0.0F);
+            graphics.pose().scale(CENTER_NAME_SCALE, CENTER_NAME_SCALE, 1.0F);
+            graphics.drawString(font, label, -font.width(label) / 2, 0, 0x5A1A7A, false);
+        } finally {
+            graphics.pose().popPose();
+        }
+    }
+
+    /** 与宠物列表一致的显示名称：存在 CustomName 时使用它，否则使用实体类型名称。 */
     private Component petName(UUID uuid) {
         CompoundTag nbt = SummonWheelData.petNbt(uuid);
         return nbt == null ? Component.empty() : PetDataLoader.displayName(minecraft, nbt);
     }
 
-    /** Pet-list style name rendering inside the wheel center: scrolls when too long. */
-    private void renderCenterName(GuiGraphics graphics, Component name, int centerX, int centerY) {
+    /** 轮盘中心处采用宠物列表风格的名称渲染：按 {@link #CENTER_NAME_SCALE} 缩小，过长时横向滚动。 */
+    private void renderCenterName(GuiGraphics graphics, Component name, int centerX, int centerY, UUID petUuid) {
+        if (!petUuid.equals(centerNamePet)) {
+            centerNamePet = petUuid;
+            centerNameScrollStartMillis = System.currentTimeMillis();
+        }
         int textWidth = font.width(name);
-        int nameX = centerX - CENTER_NAME_MAX_WIDTH / 2;
-        int nameY = centerY + 2;
-        graphics.enableScissor(nameX, nameY - 1, nameX + CENTER_NAME_MAX_WIDTH, nameY + 10);
+        int boxWidth = Math.round(CENTER_NAME_MAX_TEXT_WIDTH * CENTER_NAME_SCALE);
+        int boxHeight = Math.round(font.lineHeight * CENTER_NAME_SCALE);
+        int boxX = centerX - boxWidth / 2;
+        int boxY = centerY + CENTER_NAME_Y_OFFSET;
+        graphics.enableScissor(boxX, boxY - 1, boxX + boxWidth, boxY + boxHeight + 1);
+        graphics.pose().pushPose();
         try {
-            if (textWidth <= CENTER_NAME_MAX_WIDTH) {
-                graphics.drawCenteredString(font, name, centerX, nameY, 0xFFFFFF);
+            graphics.pose().translate(boxX, boxY, 0.0F);
+            graphics.pose().scale(CENTER_NAME_SCALE, CENTER_NAME_SCALE, 1.0F);
+            if (textWidth <= CENTER_NAME_MAX_TEXT_WIDTH) {
+                graphics.drawString(font, name, (CENTER_NAME_MAX_TEXT_WIDTH - textWidth) / 2, 0, 0x1F1A14, false);
             } else {
-                int scrollOffset = RenderHelper.scrollingOffset(textWidth - CENTER_NAME_MAX_WIDTH + 12);
-                graphics.drawString(font, name, nameX - scrollOffset, nameY, 0xFFFFFF);
+                int overflow = textWidth - CENTER_NAME_MAX_TEXT_WIDTH;
+                long elapsed = Math.floorMod(System.currentTimeMillis() - centerNameScrollStartMillis,
+                        CENTER_NAME_SCROLL_CYCLE_MS);
+                long movingElapsed = elapsed - CENTER_NAME_SCROLL_START_WAIT_MS;
+                int scrollOffset = movingElapsed <= 0 ? 0
+                        : movingElapsed >= CENTER_NAME_SCROLL_MOVE_MS ? overflow
+                        : (int) (overflow * movingElapsed / (float) CENTER_NAME_SCROLL_MOVE_MS);
+                graphics.drawString(font, name, -scrollOffset, 0, 0x1F1A14, false);
             }
         } finally {
+            graphics.pose().popPose();
             graphics.disableScissor();
         }
     }
 
-    /** Half-size centered hint text (pose-scaled 0.5x). */
+    /** 半尺寸居中提示文字（通过 pose 缩放 0.5 倍）。 */
     private void renderHalfSizeCentered(GuiGraphics graphics, Component text, int centerX, int y, int color) {
         graphics.pose().pushPose();
-        graphics.pose().translate(centerX, y, 0.0F);
-        graphics.pose().scale(0.5F, 0.5F, 1.0F);
-        graphics.drawCenteredString(font, text, 0, 0, color);
-        graphics.pose().popPose();
+        try {
+            graphics.pose().translate(centerX, y, 0.0F);
+            graphics.pose().scale(0.5F, 0.5F, 1.0F);
+            graphics.drawString(font, text, -font.width(text) / 2, 0, color, false);
+        } finally {
+            graphics.pose().popPose();
+        }
     }
 
     private LivingEntity previewEntity(UUID uuid) {
-        LivingEntity cached = previewEntities.get(uuid);
-        if (cached != null) return cached;
-        CompoundTag nbt = SummonWheelData.petNbt(uuid);
-        if (nbt == null || minecraft == null || minecraft.level == null) return null;
-        ResourceLocation id = ResourceLocation.tryParse(nbt.getString("EntityType"));
-        EntityType<?> type = id != null ? BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null) : null;
-        Entity entity = type != null ? type.create(minecraft.level) : null;
-        if (!(entity instanceof LivingEntity living)) return null;
-        try {
-            living.load(nbt);
-        } catch (Exception e) {
-            living.discard();
-            return null;
-        }
-        previewEntities.put(uuid, living);
-        return living;
-    }
-
-    /** 1px white border matching the pet-list selected frame, drawn under the pet. */
-    private static void renderSelectedBorder(GuiGraphics graphics, int x, int y) {
-        graphics.fill(x, y, x + SLOT_SIZE, y + 1, 0xFFFFFFFF);
-        graphics.fill(x, y + SLOT_SIZE - 1, x + SLOT_SIZE, y + SLOT_SIZE, 0xFFFFFFFF);
-        graphics.fill(x, y, x + 1, y + SLOT_SIZE, 0xFFFFFFFF);
-        graphics.fill(x + SLOT_SIZE - 1, y, x + SLOT_SIZE, y + SLOT_SIZE, 0xFFFFFFFF);
+        return previewCache.get(minecraft != null ? minecraft.level : null, uuid, SummonWheelData.petNbt(uuid));
     }
 
     private static void renderPet(GuiGraphics graphics, int x, int y, LivingEntity pet) {
-        float scale = TrulyScreen.computePreviewScale(pet, BASE_SCALE * LIST_ENTRY_SCALE_RATIO);
-        boolean multipart = isMultipartPreview(pet);
-        Quaternionf pose;
-        Quaternionf cameraOrientation;
-        if (multipart) {
-            ResourceLocation typeId = BuiltInRegistries.ENTITY_TYPE.getKey(pet.getType());
-            String typeKey = typeId != null ? typeId.toString() : "unknown";
-            pose = MULTIPART_QUATS.computeIfAbsent(typeKey, ignored -> buildMultipartPose(
-                    detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0F * ((float) Math.PI / 180F),
-                    multipartPitchRadians(DEFAULT_ROT_Y)));
-            cameraOrientation = MULTIPART_QUAT_PITCH;
-        } else {
-            pose = NORMAL_QUAT;
-            cameraOrientation = NORMAL_QUAT_PITCH;
-        }
-        applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, false);
-
-        graphics.enableScissor(x, y, x + SLOT_SIZE, y + SLOT_SIZE);
-        try {
-            renderEntityInInventory(graphics, x + SLOT_SIZE / 2, y + 30,
-                    scale, pose, cameraOrientation, pet);
-        } finally {
-            graphics.disableScissor();
-        }
+        withScissor(graphics, x, y, x + SLOT_SIZE, y + SLOT_SIZE,
+                () -> renderDefaultPreview(graphics, x + SLOT_SIZE / 2, y + 30,
+                        BASE_SCALE * LIST_ENTRY_SCALE_RATIO, pet, false));
     }
 
     public void finishSelection() {
         if (completed) return;
+        if (isAreaRecallSelected()) {
+            completed = true;
+            PetWaypointTracker.dismissWithin(areaRecallRange);
+            trulybestfriends.CHANNEL.sendToServer(new AreaRecallPacket(areaRecallRange));
+            SummonKeyHandler.completeWheel(this, null, -1);
+            return;
+        }
         completed = true;
         Map<Integer, UUID> members = SummonWheelData.selectedTeamSlots();
         UUID selected = selectedDirection >= 0 ? members.get(DIRECTION_SLOTS[selectedDirection]) : null;
         int slot = selected != null ? DIRECTION_SLOTS[selectedDirection] : -1;
         if (selected != null && !SummonWheelData.isSummonable(selected)) selected = null;
         SummonKeyHandler.completeWheel(this, selected, slot);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (isAreaRecallSelected() && delta != 0.0D) {
+            areaRecallRange = Mth.clamp(areaRecallRange + (delta > 0.0D ? 1 : -1), 1, 16);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
     }
 
     @Override
@@ -327,6 +445,15 @@ public final class SummonWheelScreen extends Screen {
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (SummonKeyHandler.matchesMouse(button)) {
+            finishSelection();
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
     }
 
     private boolean isOverBottle(double mouseX, double mouseY) {
@@ -354,23 +481,40 @@ public final class SummonWheelScreen extends Screen {
     }
 
     private void setMovementKeyState(int keyCode, int scanCode, boolean down) {
-        for (KeyMapping movementKey : movementKeys) {
-            if (movementKey.matches(keyCode, scanCode)) movementKey.setDown(down);
+        for (int i = 0; i < movementKeys.length; i++) {
+            if (movementKeys[i].matches(keyCode, scanCode)) pushKeyState(i, down);
         }
+    }
+
+    /** 只在物理状态真正变化的那一下推给原版，见 {@link #movementKeysRawDown} 的说明。 */
+    private void pushKeyState(int index, boolean down) {
+        if (movementKeysRawDown[index] == down) return;
+        movementKeysRawDown[index] = down;
+        movementKeys[index].setDown(down);
     }
 
     private void syncMovementKeys() {
         if (minecraft == null) return;
         long window = minecraft.getWindow().getWindow();
-        for (KeyMapping movementKey : movementKeys) {
-            InputConstants.Key key = ((com.whidte.trulybestfriends.mixin.KeyMappingAccessor) movementKey)
-                    .trulybestfriends$getKey();
-            if (key.getType() == InputConstants.Type.KEYSYM) {
-                movementKey.setDown(InputConstants.isKeyDown(window, key.getValue()));
-            } else if (key.getType() == InputConstants.Type.MOUSE) {
-                movementKey.setDown(GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS);
-            }
+        for (int i = 0; i < movementKeys.length; i++) {
+            pushKeyState(i, isPhysicallyDown(window, movementKeys[i]));
         }
+    }
+
+    /**
+     * 直接读 GLFW 的原始按键状态：界面打开时原版不会再更新 KeyMapping，只能自己轮询。
+     * 改键不影响这里，{@link KeyMapping#getKey()} 拿到的始终是当前绑定；键鼠两种绑定
+     * 类型都覆盖，其余类型（SCANCODE 等模组注册的键）退回映射自身状态。
+     */
+    private static boolean isPhysicallyDown(long window, KeyMapping keyMapping) {
+        InputConstants.Key key = ((com.whidte.trulybestfriends.mixin.KeyMappingAccessor) keyMapping).trulybestfriends$getKey();
+        if (key.getType() == InputConstants.Type.KEYSYM) {
+            return InputConstants.isKeyDown(window, key.getValue());
+        }
+        if (key.getType() == InputConstants.Type.MOUSE) {
+            return GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
+        }
+        return keyMapping.isDown();
     }
 
     @Override
@@ -383,8 +527,7 @@ public final class SummonWheelScreen extends Screen {
 
     @Override
     public void removed() {
-        for (LivingEntity entity : previewEntities.values()) entity.discard();
-        previewEntities.clear();
+        previewCache.clear();
         SummonKeyHandler.wheelRemoved(this);
         super.removed();
     }

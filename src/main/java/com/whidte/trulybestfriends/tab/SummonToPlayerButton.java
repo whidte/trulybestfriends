@@ -1,7 +1,10 @@
 package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.ReviveCostResolver;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.client.SummonKeyHandler;
+import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
 import com.whidte.trulybestfriends.network.DirectTeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.network.ReleaseRecalledPetPacket;
@@ -9,24 +12,23 @@ import com.whidte.trulybestfriends.network.RevivePetPacket;
 import com.whidte.trulybestfriends.network.TeleportPetToPlayerPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.registries.BuiltInRegistries;
 import org.jetbrains.annotations.NotNull;
+
+import java.util.Objects;
+import java.util.UUID;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 import static com.whidte.trulybestfriends.tab.RenderHelper.*;
 
 /**
- * Bottom-left button. Normal mode: summons recalled pet. Dead mode: revives dead pet (costs items).
- * Uses widgets.png texture regions scaled to 20px height via 10-param blit.
+ * 左下角按钮。普通模式：召唤已收回的宠物。死亡模式：复活已死亡的宠物（消耗物品）。
+ * 通过 10 参数 blit 缩放 widgets.png 中的纹理区域至 20px 高度。
  */
-class SummonToPlayerButton extends AbstractWidget {
+class SummonToPlayerButton extends TabWidget {
     private static final int TEX_W = 256;
     private static final int TEX_H = 256;
     private static final int SRC_CAP = 5;
@@ -37,19 +39,21 @@ class SummonToPlayerButton extends AbstractWidget {
     private static final int COLOR_HOVERED = 0xFFFF55;
     private static final int COLOR_REVIVE_OK = 0x55FF55;
 
-    private final TrulyScreen screen;
     private long lastClickTick;
+    private UUID cachedReviveUuid;
+    private CompoundTag cachedReviveNbt;
+    private int cachedReviveInvChanges = -1;
+    private int cachedReviveCheckSecond = -1;
+    private boolean cachedHasReviveItems;
 
     public SummonToPlayerButton(int x, int y, int width, TrulyScreen screen) {
-        super(x, y, width, SRC_H, Component.empty());
-        this.screen = screen;
+        super(x, y, width, SRC_H, screen, Component.empty());
     }
 
-    /** Whitelisted entity types cannot be revived via this mod. */
+    /** 白名单或全局自然死亡下的实体无法通过本模组复活。 */
     private boolean isPetNotRevivable() {
         CompoundTag nbt = screen.getSelectedNbt();
-        return nbt != null && nbt.contains("EntityType")
-                && Config.isNoReviveEntity(nbt.getString("EntityType"));
+        return nbt != null && Config.isNoReviveEntity(nbt.getString("EntityType"));
     }
 
     private boolean isPetOnShoulder() {
@@ -57,7 +61,7 @@ class SummonToPlayerButton extends AbstractWidget {
         return uuid != null && screen.isPetOnShoulder(uuid);
     }
 
-    /** Check the recall/summon cooldown (Config.recallCooldownMs), shared with ActionButton */
+    /** 检查收回/召唤冷却（Config.recallCooldownMs），与 ActionButton 共用 */
     private boolean isRecallCooldownActive() {
         java.util.UUID uuid = screen.getSelectedUuid();
         if (uuid == null) return true;
@@ -72,20 +76,35 @@ class SummonToPlayerButton extends AbstractWidget {
         return Math.max(0, remaining);
     }
 
-    /** Check if the local player has enough revive items in inventory. Creative players always pass. */
+    /** 检查本地玩家背包中是否有足够的复活物品。创造模式玩家或免费复活始终通过。 */
     private boolean hasReviveItems() {
         var player = screen.getMinecraft().player;
         if (player == null) return false;
-        if (!Config.isReviveItemRequired()) return true;
-        if (player.isCreative()) return true;
-        var item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.tryParse(Config.reviveItem)).orElse(null);
-        if (item == null) return false;
-        int count = 0;
-        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(item)) count += stack.getCount();
+        UUID uuid = screen.getSelectedUuid();
+        CompoundTag nbt = screen.getSelectedNbt();
+        int invChanges = player.getInventory().getTimesChanged();
+        int checkSecond = player.tickCount / 20;
+        if (Objects.equals(cachedReviveUuid, uuid)
+                && cachedReviveNbt == nbt
+                && cachedReviveInvChanges == invChanges
+                && cachedReviveCheckSecond == checkSecond) {
+            return cachedHasReviveItems;
         }
-        return count >= Config.reviveItemCount;
+        ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
+        boolean result;
+        if (cost.isFree() || player.isCreative()) {
+            result = true;
+        } else {
+            var item = resolveReviveItem(cost);
+            result = item != null && (PlayerInventoryScanner.hasMatchingItems(player, stack -> stack.is(item), cost.count())
+                    || (nbt != null && nbt.getBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG)));
+        }
+        cachedReviveUuid = uuid;
+        cachedReviveNbt = nbt;
+        cachedReviveInvChanges = invChanges;
+        cachedReviveCheckSecond = checkSecond;
+        cachedHasReviveItems = result;
+        return result;
     }
 
     @Override
@@ -95,10 +114,11 @@ class SummonToPlayerButton extends AbstractWidget {
         boolean dead = screen.isSelectedPetDead();
         boolean onShoulder = isPetOnShoulder();
         boolean recalled = screen.isSelectedPetRecalled();
+        boolean itemForm = screen.isSelectedPetItemForm();
         boolean cooldown = screen.isButtonCooldownActive(lastClickTick);
         boolean recallCooldown = isRecallCooldownActive();
-        boolean hasItems = hasReviveItems();
         boolean notRevivable = dead && isPetNotRevivable();
+        boolean hasItems = !dead || notRevivable || hasReviveItems();
         long reviveCooldownRemainingMs = dead ? getReviveCooldownRemainingMs() : 0;
         boolean reviveCooldown = reviveCooldownRemainingMs > 0;
 
@@ -106,30 +126,13 @@ class SummonToPlayerButton extends AbstractWidget {
             this.active = false;
         } else if (dead) {
             this.active = hasItems && !cooldown && !reviveCooldown;
-        } else if (recalled) {
+        } else if (recalled || itemForm) {
             this.active = !recallCooldown;
         } else {
             this.active = !onShoulder && !cooldown;
         }
 
-        int v;
-        if (notRevivable) {
-            v = 46; // disabled — cannot be revived
-        } else if (dead && !hasItems) {
-            v = 46; // disabled style — lack items
-        } else if (dead && (cooldown || reviveCooldown)) {
-            v = 46; // cooldown
-        } else if (dead) {
-            v = isHovered() ? 86 : 66; // revive available
-        } else if (recalled && recallCooldown) {
-            v = 46; // recall cooldown active
-        } else if (onShoulder || cooldown) {
-            v = 46;
-        } else if (isHovered() && this.active) {
-            v = 86;
-        } else {
-            v = 66;
-        }
+        int v = !this.active ? 46 : (isHovered() ? 86 : 66);
 
         int midW = width - SRC_CAP * 2;
         ResourceLocation tex = WIDGETS_TEXTURE;
@@ -151,24 +154,8 @@ class SummonToPlayerButton extends AbstractWidget {
             label = Component.translatable("trulybestfriends.summon_to_player.label");
         }
 
-        int color;
-        if (notRevivable) {
-            color = COLOR_DISABLED;
-        } else if (dead) {
-            if (!hasItems || cooldown || reviveCooldown) {
-                color = COLOR_DISABLED;
-            } else {
-                color = COLOR_REVIVE_OK;
-            }
-        } else if (recalled && recallCooldown) {
-            color = COLOR_DISABLED;
-        } else if (onShoulder || cooldown) {
-            color = COLOR_DISABLED;
-        } else if (isHovered()) {
-            color = COLOR_HOVERED;
-        } else {
-            color = COLOR_NORMAL;
-        }
+        int color = !this.active ? COLOR_DISABLED
+                : (dead ? COLOR_REVIVE_OK : (isHovered() ? COLOR_HOVERED : COLOR_NORMAL));
 
         var font = screen.font();
         int maxTextWidth = width - 2;
@@ -188,13 +175,13 @@ class SummonToPlayerButton extends AbstractWidget {
         boolean directTeleport = Screen.hasShiftDown() && screen.canSwapToSelectedPet();
 
         if (screen.isSelectedPetDead()) {
-            // Whitelisted entity types cannot be revived
+            // 白名单中的实体类型无法复活
             if (isPetNotRevivable()) return;
             if (screen.isButtonCooldownActive(lastClickTick)) return;
             if (getReviveCooldownRemainingMs() > 0) return;
             if (!hasReviveItems()) return;
             lastClickTick = screen.currentGameTick();
-            // Optimistic update: mark pet as alive with 1 HP in cache immediately
+            // 乐观更新：立即在缓存中把宠物标记为存活并设置 1 点生命值
             CompoundTag nbt = screen.getSelectedNbt();
             if (nbt != null) {
                 nbt.putFloat("Health", 1.0f);
@@ -202,43 +189,48 @@ class SummonToPlayerButton extends AbstractWidget {
                 nbt.remove("TBF_State");
                 nbt.remove("DeathTime");
                 nbt.remove("HurtTime");
+                screen.markNbtCacheMutated();
             }
             trulybestfriends.CHANNEL.sendToServer(new RevivePetPacket(screen.getSelectedUuid()));
             return;
         }
 
-        // Recalled pet: release via RecallPetPacket (same as ActionButton),
-        // gated by Config.recallCooldownMs
-        if (screen.isSelectedPetRecalled()) {
+        // 已收回或已收回为物品的宠物：通过 RecallPetPacket / ReleaseRecalledPetPacket 释放，
+        // 受 Config.recallCooldownMs 约束
+        boolean recalled = screen.isSelectedPetRecalled();
+        if (recalled || screen.isSelectedPetItemForm()) {
             if (isRecallCooldownActive()) return;
             long now = System.currentTimeMillis();
             java.util.UUID uuid = screen.getSelectedUuid();
             if (uuid != null) {
                 screen.cooldowns.put(uuid, now);
             }
-            // Optimistic update: clear Recalled flag
-            CompoundTag nbt = screen.getSelectedNbt();
-            if (nbt != null) {
-                nbt.remove("Recalled");
+            // 乐观更新：仅在磁盘存储状态时清除 Recalled 标记
+            if (recalled) {
+                screen.clearOptimisticBoundRecalled(uuid, true);
+                CompoundTag nbt = screen.getSelectedNbt();
+                if (nbt != null) {
+                    nbt.remove("Recalled");
+                    screen.markNbtCacheMutated();
+                }
             }
+            // 召唤放出后宠物落在玩家身边，旧位置的临时点作废。
+            PetWaypointTracker.dismiss(screen.getSelectedUuid());
             trulybestfriends.CHANNEL.sendToServer(directTeleport
                     ? new ReleaseRecalledPetPacket(screen.getSelectedUuid())
                     : new RecallPetPacket(screen.getSelectedUuid()));
-            // Unloaded ("lost") pets can be summoned too, so always refresh quick-summon.
+            // 未加载（“丢失”）的宠物也可以召唤，因此始终刷新快速召唤。
             SummonKeyHandler.rememberSummon(screen.getSelectedUuid());
             return;
         }
 
         if (isPetOnShoulder() || screen.isButtonCooldownActive(lastClickTick)) return;
         lastClickTick = screen.currentGameTick();
+        // 宠物在世界上：这一下是把它传送到玩家身边，旧位置的临时点作废。
+        PetWaypointTracker.dismiss(screen.getSelectedUuid());
         trulybestfriends.CHANNEL.sendToServer(directTeleport
                 ? new DirectTeleportPetToPlayerPacket(screen.getSelectedUuid())
                 : new TeleportPetToPlayerPacket(screen.getSelectedUuid()));
         SummonKeyHandler.rememberSummon(screen.getSelectedUuid());
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
     }
 }

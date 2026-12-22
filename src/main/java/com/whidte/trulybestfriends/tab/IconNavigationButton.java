@@ -1,51 +1,61 @@
 package com.whidte.trulybestfriends.tab;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
-import static com.whidte.trulybestfriends.tab.TrulyConstants.SQUAD_BORDER;
-import static com.whidte.trulybestfriends.tab.TrulyConstants.SQUAD_ICON_SIZE;
-import static com.whidte.trulybestfriends.tab.TrulyConstants.SQUAD_SIZE;
+import java.util.function.BooleanSupplier;
 
-/** Shared rendering and delayed tooltip behavior for the squad/details navigation pair. */
-abstract class IconNavigationButton extends AbstractWidget {
-    private static final int SOURCE_ICON_SIZE = 8;
-
-    protected final TrulyScreen screen;
-    private final ResourceLocation icon;
+/** 通用的图标开关按钮，复用渲染、悬停边框和延迟悬浮提示行为。 */
+class IconNavigationButton extends TabWidget {
+    private final int iconSize;
+    private final ResourceLocation hoverBorder;
+    private final BooleanSupplier state;
+    private final ResourceLocation onIcon;
+    private final ResourceLocation offIcon;
+    private final String onKey;
+    private final String offKey;
+    private final Runnable onToggle;
     private final HoverDelay hoverDelay = new HoverDelay();
 
-    IconNavigationButton(int x, int y, TrulyScreen screen, Component label, ResourceLocation icon) {
-        super(x, y, SQUAD_SIZE, SQUAD_SIZE, label);
-        this.screen = screen;
-        this.icon = icon;
+    IconNavigationButton(int x, int y, int size, ResourceLocation hoverBorder, TrulyScreen screen,
+                         BooleanSupplier state, ResourceLocation onIcon, ResourceLocation offIcon,
+                         String onKey, String offKey, Runnable onToggle) {
+        super(x, y, size, size, screen, Component.translatable(state.getAsBoolean() ? onKey : offKey));
+        this.iconSize = size;
+        this.hoverBorder = hoverBorder;
+        this.state = state;
+        this.onIcon = onIcon;
+        this.offIcon = offIcon;
+        this.onKey = onKey;
+        this.offKey = offKey;
+        this.onToggle = onToggle;
     }
 
     @Override
     public void renderWidget(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        int iconX = getX() + (width - SQUAD_ICON_SIZE) / 2;
-        int iconY = getY() + (height - SQUAD_ICON_SIZE) / 2;
-        blitIcon(graphics, icon, iconX, iconY);
-        if (isHovered()) blitIcon(graphics, SQUAD_BORDER, iconX, iconY);
+        int iconX = getX() + (width - iconSize) / 2;
+        int iconY = getY() + (height - iconSize) / 2;
+        blitIcon(graphics, state.getAsBoolean() ? onIcon : offIcon, iconX, iconY);
+        if (isHovered()) blitIcon(graphics, hoverBorder, iconX, iconY);
     }
 
+    @Override
+    public void onClick(double mouseX, double mouseY) {
+        onToggle.run();
+        setMessage(Component.translatable(state.getAsBoolean() ? onKey : offKey));
+    }
+
+    @Override
     void renderTooltip(@NotNull GuiGraphics graphics, int mouseX, int mouseY) {
         if (hoverDelay.isReady(visible && isHovered() ? this : null)) {
             graphics.renderTooltip(screen.font(), getMessage(), mouseX, mouseY);
         }
     }
 
-    private static void blitIcon(GuiGraphics graphics, ResourceLocation texture, int x, int y) {
-        graphics.blit(texture, x, y, SQUAD_ICON_SIZE, SQUAD_ICON_SIZE,
-                0, 0, SOURCE_ICON_SIZE, SOURCE_ICON_SIZE, SOURCE_ICON_SIZE, SOURCE_ICON_SIZE);
-    }
-
-    @Override
-    protected void updateWidgetNarration(NarrationElementOutput narration) {
-        defaultButtonNarrationText(narration);
+    private void blitIcon(GuiGraphics graphics, ResourceLocation texture, int x, int y) {
+        graphics.blit(texture, x, y, iconSize, iconSize,
+                0, 0, iconSize, iconSize, iconSize, iconSize);
     }
 }

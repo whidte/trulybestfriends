@@ -2,6 +2,7 @@ package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.Config;
 import com.whidte.trulybestfriends.PetIndexState;
+import com.whidte.trulybestfriends.TbfOwnerTag;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -14,14 +15,14 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** Server-authoritative healing state that remains active while pets are unloaded or recalled. */
+/** 服务端权威的治疗状态，在宠物未加载或已收回时仍保持生效。 */
 public final class PetHealingManager {
     public static final String CLIENT_DATA_TAG = "TBF_Healing";
     private static final int CLIENT_DATA_SIZE = 11;
@@ -34,14 +35,15 @@ public final class PetHealingManager {
     private static final int ADVANCED_PULSE_INTERVAL_INDEX = 6;
     private static final int DURATION_PER_CLICK_INDEX = 7;
     private static final int MAX_DURATION_INDEX = 8;
-    private static final int FLAT_AMOUNT_INDEX = 9;
-    private static final int MAX_HEALTH_FRACTION_INDEX = 10;
 
     static final String HEALING_TAG = "Healing";
     private static final String INDEX_FILE_NAME = "pets_index.nbt";
     private static final Map<UUID, HealingEntry> ENTRIES = new HashMap<>();
     private static final Set<UUID> PENDING_APPLY_ATTEMPTED = new HashSet<>();
     private static File indexFile;
+    private static boolean dirty;
+    private static int ticksSinceSave;
+    private static final int SAVE_INTERVAL_TICKS = 100;
 
     private PetHealingManager() {}
 
@@ -49,9 +51,15 @@ public final class PetHealingManager {
         SUCCESS, NOT_FOUND, NOT_OWNED, DEAD, CORRUPTED, INSUFFICIENT_FOOD, MAX_DURATION
     }
 
-    public static void load(MinecraftServer server) {
+    private static void resetState() {
         ENTRIES.clear();
         PENDING_APPLY_ATTEMPTED.clear();
+        dirty = false;
+        ticksSinceSave = 0;
+    }
+
+    public static void load(MinecraftServer server) {
+        resetState();
         File modDir = PetIOUtil.getModDir(server.overworld()).toFile();
         indexFile = new File(modDir, INDEX_FILE_NAME);
         if (indexFile.exists()) {
@@ -65,10 +73,25 @@ public final class PetHealingManager {
     }
 
     public static void shutdown() {
-        save();
-        ENTRIES.clear();
-        PENDING_APPLY_ATTEMPTED.clear();
+        flushIfDirty();
+        resetState();
         indexFile = null;
+    }
+
+    private static void markDirty() {
+        dirty = true;
+    }
+
+    private static void flushNow() {
+        dirty = true;
+        flushIfDirty();
+    }
+
+    private static void flushIfDirty() {
+        if (dirty && save()) {
+            dirty = false;
+            ticksSinceSave = 0;
+        }
     }
 
     public static ActivationResult activate(ServerPlayer player, UUID petUuid, boolean advanced) {
@@ -85,7 +108,9 @@ public final class PetHealingManager {
             trulybestfriends.LOGGER.error("Failed to read pet {} before healing", petUuid, e);
             return ActivationResult.NOT_FOUND;
         }
-        if (!player.getUUID().toString().equals(stored.getString("OwnerUUID"))) {
+        // TBF 自己的主人字段：优先使用新键，以旧版 "OwnerUUID" 字符串作为兜底，使重命名之前
+        // 写入的文件仍能正常工作。
+        if (!player.getUUID().toString().equals(TbfOwnerTag.readString(stored))) {
             clear(petUuid);
             return ActivationResult.NOT_OWNED;
         }
@@ -95,7 +120,7 @@ public final class PetHealingManager {
         }
         if (!stored.contains("Pos") || !stored.contains("Dimension")) return ActivationResult.CORRUPTED;
 
-        LivingEntity living = findLoadedPet(player.server, petUuid);
+        LivingEntity living = PetIOUtil.findEntity(player.server, petUuid) instanceof LivingEntity le ? le : null;
         if (living != null && !trulybestfriends.isOwnedBy(living, player.getUUID())) {
             clear(petUuid);
             return ActivationResult.NOT_OWNED;
@@ -130,10 +155,10 @@ public final class PetHealingManager {
         }
 
         CompoundTag baseline = living != null ? null : (shoulder != null ? shoulder : stored);
-        float health = living != null ? living.getHealth() : readHealth(baseline);
+        float health = living != null ? living.getHealth() : PetIOUtil.healthFrom(baseline);
         float maxHealth = living != null
                 ? (float) living.getAttributeValue(Attributes.MAX_HEALTH)
-                : readMaxHealth(baseline);
+                : PetIOUtil.maxHealthFrom(baseline);
         maxHealth = Math.max(maxHealth, health);
 
         if (entry == null) {
@@ -157,51 +182,72 @@ public final class PetHealingManager {
             player.getFoodData().setFoodLevel(food);
             player.getFoodData().setSaturation(Math.min(player.getFoodData().getSaturationLevel(), food));
         }
-        save();
+        flushNow();
         return ActivationResult.SUCCESS;
     }
 
     public static void tick(MinecraftServer server) {
         if (ENTRIES.isEmpty()) return;
+        ticksSinceSave++;
         long now = server.overworld().getGameTime();
-        boolean persistenceRequired = false;
-        for (HealingEntry entry : new ArrayList<>(ENTRIES.values())) {
-            Entity any = PetIOUtil.findEntity(server, entry.petUuid);
+        boolean immediateSave = false;
+        boolean progressDirty = false;
+        for (Iterator<HealingEntry> iterator = ENTRIES.values().iterator(); iterator.hasNext();) {
+            HealingEntry entry = iterator.next();
+            boolean dueNormal = entry.normalTimer.hasDuePulse(now);
+            boolean dueAdvanced = entry.advancedTimer.hasDuePulse(now);
+            boolean needsEntityCheck = entry.pendingHeal > 0.0F || dueNormal || dueAdvanced || (now % 20L == 0L);
+
+            Entity any = null;
+            if (needsEntityCheck) {
+                any = trulybestfriends.findLoadedTrackedPet(server, entry.petUuid);
+                if (any == null) any = PetIOUtil.findEntity(server, entry.petUuid);
+            }
             if (any != null && (!(any instanceof LivingEntity living)
                     || !living.isAlive()
                     || !trulybestfriends.isOwnedBy(living, entry.ownerUuid))) {
-                ENTRIES.remove(entry.petUuid);
+                iterator.remove();
                 PENDING_APPLY_ATTEMPTED.remove(entry.petUuid);
-                persistenceRequired = true;
+                immediateSave = true;
                 continue;
             }
 
             LivingEntity living = any instanceof LivingEntity value ? value : null;
             if (living != null && entry.pendingHeal > 0.0F
                     && PENDING_APPLY_ATTEMPTED.add(entry.petUuid)) {
-                // Normally handled by onEntityLoaded; this covers entities discovered first by tick().
-                persistenceRequired |= applyPendingDurably(entry, living);
+                // 通常由 onEntityLoaded 处理；这里覆盖首先被 tick() 发现的实体。
+                immediateSave |= applyPendingDurably(entry, living);
             }
 
-            processTimer(entry, entry.advancedTimer,
-                    Config.advancedHealPulseIntervalTicks, now, living, true);
-            processTimer(entry, entry.normalTimer,
-                    Config.healPulseIntervalTicks, now, living, false);
+            if (dueAdvanced) {
+                processTimer(entry, entry.advancedTimer,
+                        Config.advancedHealPulseIntervalTicks, now, living, true);
+                progressDirty = true;
+            }
+            if (dueNormal) {
+                processTimer(entry, entry.normalTimer,
+                        Config.healPulseIntervalTicks, now, living, false);
+                progressDirty = true;
+            }
 
-            if (entry.normalTimer.expired(now)
-                    && entry.advancedTimer.expired(now)
-                    && !shouldRetainExpired(entry.pendingHeal)) {
-                ENTRIES.remove(entry.petUuid);
+            if (entry.isExpired(now)) {
+                iterator.remove();
                 PENDING_APPLY_ATTEMPTED.remove(entry.petUuid);
-                persistenceRequired = true;
+                immediateSave = true;
             }
         }
-        if (persistenceRequired) save();
+        if (progressDirty) markDirty();
+        if (immediateSave) {
+            flushNow();
+        } else if (dirty && ticksSinceSave >= SAVE_INTERVAL_TICKS) {
+            flushIfDirty();
+        }
     }
 
     private static void processTimer(HealingEntry entry, HealingTimer timer, int interval,
                                      long now, LivingEntity living, boolean advanced) {
-        while (timer.nextPulseTick <= now && timer.nextPulseTick <= timer.endTick) {
+        if (interval <= 0) return;
+        while (timer.hasDuePulse(now)) {
             long pulseTick = timer.nextPulseTick;
             timer.nextPulseTick += interval;
 
@@ -226,49 +272,49 @@ public final class PetHealingManager {
         entry.projectedHealth += increase;
     }
 
-    /**
-     * Applies pending healing and durably stores the healed snapshot before clearing it from the index.
-     *
-     * @return whether this call already persisted the current live pet snapshot
-     */
-    public static boolean onEntityLoaded(LivingEntity living, UUID ownerUuid) {
+    private static HealingEntry getActiveEntry(LivingEntity living, UUID ownerUuid) {
         HealingEntry entry = ENTRIES.get(living.getUUID());
-        if (entry == null) return false;
+        if (entry == null) return null;
         if (!entry.ownerUuid.equals(ownerUuid) || living.getHealth() <= 0.0F) {
             clear(living.getUUID());
-            return false;
+            return null;
         }
+        return entry;
+    }
+
+    /**
+     * 应用待处理治疗，并在从索引中清除之前持久化存储已治疗的快照。
+     *
+     * @return 本次调用是否已持久化当前存活宠物的快照
+     */
+    public static boolean onEntityLoaded(LivingEntity living, UUID ownerUuid) {
+        HealingEntry entry = getActiveEntry(living, ownerUuid);
+        if (entry == null) return false;
         PENDING_APPLY_ATTEMPTED.remove(entry.petUuid);
         boolean snapshotPersisted = false;
         if (entry.pendingHeal > 0.0F) {
             snapshotPersisted = applyPendingDurably(entry, living);
             if (!snapshotPersisted) PENDING_APPLY_ATTEMPTED.add(entry.petUuid);
         }
-        entry.projectedHealth = living.getHealth();
-        entry.maxHealthSnapshot = (float) living.getAttributeValue(Attributes.MAX_HEALTH);
+        boolean stateChanged = entry.syncLiveHealth(living) || snapshotPersisted;
         long now = living.level().getServer().overworld().getGameTime();
-        if (entry.normalTimer.expired(now)
-                && entry.advancedTimer.expired(now)
-                && !shouldRetainExpired(entry.pendingHeal)) {
+        if (entry.isExpired(now)) {
             ENTRIES.remove(entry.petUuid);
             PENDING_APPLY_ATTEMPTED.remove(entry.petUuid);
+            stateChanged = true;
         }
-        save();
+        if (stateChanged) flushNow();
         return snapshotPersisted;
     }
 
     public static void onEntityUnloaded(LivingEntity living, UUID ownerUuid) {
-        HealingEntry entry = ENTRIES.get(living.getUUID());
+        // 卸载和维度转移会在该事件之前把健康的实体标记为已移除。
+        HealingEntry entry = getActiveEntry(living, ownerUuid);
         if (entry == null) return;
-        // Unload and dimension transfer mark a healthy entity as removed before this event.
-        if (!entry.ownerUuid.equals(ownerUuid) || living.getHealth() <= 0.0F) {
-            clear(living.getUUID());
-            return;
-        }
-        entry.projectedHealth = living.getHealth();
-        entry.maxHealthSnapshot = (float) living.getAttributeValue(Attributes.MAX_HEALTH);
+        boolean changed = entry.syncLiveHealth(living);
         PENDING_APPLY_ATTEMPTED.remove(entry.petUuid);
-        save();
+        if (changed) markDirty();
+        flushIfDirty();
     }
 
     public static void onPetSaved(UUID petUuid, UUID ownerUuid) {
@@ -290,9 +336,9 @@ public final class PetHealingManager {
         if (changed) save();
     }
 
-    /** Adds transient healing fields and theoretical unloaded health to a client-only NBT copy. */
+    /** 向仅供客户端使用的 NBT 副本添加临时治疗字段，复用调用方已知的 {@code entityLoaded} 状态。 */
     public static void decorateClientNbt(MinecraftServer server, UUID ownerUuid, UUID petUuid,
-                                         CompoundTag storedNbt, CompoundTag clientNbt) {
+                                         CompoundTag storedNbt, CompoundTag clientNbt, boolean entityLoaded) {
         HealingEntry entry = ENTRIES.get(petUuid);
         boolean validEntry = entry != null && entry.ownerUuid.equals(ownerUuid)
                 && !PetDeathState.isDeadSnapshot(storedNbt);
@@ -313,7 +359,7 @@ public final class PetHealingManager {
                 Float.floatToIntBits((float) Config.healFlatAmount),
                 Float.floatToIntBits((float) Config.healMaxHealthFraction)
         });
-        if (validEntry && findLoadedPet(server, petUuid) == null) {
+        if (validEntry && !entityLoaded) {
             clientNbt.putFloat("Health", Math.min(entry.projectedHealth, entry.maxHealthSnapshot));
             if (entry.maxHealthSnapshot > 0.0F) clientNbt.putFloat("MaxHealth", entry.maxHealthSnapshot);
         }
@@ -402,32 +448,6 @@ public final class PetHealingManager {
         return true;
     }
 
-    private static LivingEntity findLoadedPet(MinecraftServer server, UUID petUuid) {
-        Entity entity = PetIOUtil.findEntity(server, petUuid);
-        return entity instanceof LivingEntity living ? living : null;
-    }
-
-    private static float readHealth(CompoundTag nbt) {
-        return nbt != null && nbt.contains("Health") ? Math.max(0.0F, nbt.getFloat("Health")) : 0.0F;
-    }
-
-    private static float readMaxHealth(CompoundTag nbt) {
-        if (nbt == null) return 20.0F;
-        float maxHealth = nbt.contains("MaxHealth") ? nbt.getFloat("MaxHealth") : 0.0F;
-        if (maxHealth <= 0.0F && nbt.contains("Attributes")) {
-            for (Tag raw : nbt.getList("Attributes", Tag.TAG_COMPOUND)) {
-                CompoundTag attribute = (CompoundTag) raw;
-                String name = attribute.getString("Name");
-                if ("minecraft:generic.max_health".equals(name)
-                        || "generic.max_health".equals(name)) {
-                    maxHealth = attribute.getFloat("Base");
-                    break;
-                }
-            }
-        }
-        return maxHealth > 0.0F ? maxHealth : 20.0F;
-    }
-
     private static void loadEntries(CompoundTag indexRoot) {
         PetIndexState.visit(indexRoot, (petUuid, state) -> {
             if (!state.contains(HEALING_TAG, Tag.TAG_COMPOUND)) return false;
@@ -440,7 +460,7 @@ public final class PetHealingManager {
     static Set<UUID> syncPersistedEntries(CompoundTag indexRoot,
                                           Map<UUID, CompoundTag> healingByPet) {
         Set<UUID> unmatched = new HashSet<>(healingByPet.keySet());
-        // Remove the short-lived top-level format from development builds without reading it.
+        // 从开发构建中移除短命的顶层格式，且不读取它。
         indexRoot.remove("TBF_HealingEntries");
         PetIndexState.visit(indexRoot, (petUuid, state) -> {
             CompoundTag healing = healingByPet.get(petUuid);
@@ -498,13 +518,19 @@ public final class PetHealingManager {
         }
 
         private void activate(long now, int duration, int interval) {
-            if (remaining(now) == 0 && !hasDuePulse(nextPulseTick, endTick, now)) {
+            int safeInterval = Math.max(1, interval);
+            int safeDuration = Math.max(0, duration);
+            if (remaining(now) == 0 && !hasDuePulse(now)) {
                 startTick = now;
-                endTick = now + duration;
-                nextPulseTick = now + interval;
+                endTick = now + safeDuration;
+                nextPulseTick = now + safeInterval;
             } else {
-                endTick += duration;
+                endTick += safeDuration;
             }
+        }
+
+        private boolean hasDuePulse(long now) {
+            return PetHealingManager.hasDuePulse(nextPulseTick, endTick, now);
         }
 
         private boolean activeAt(long tick) {
@@ -552,6 +578,20 @@ public final class PetHealingManager {
 
         private HealingTimer timer(boolean advanced) {
             return advanced ? advancedTimer : normalTimer;
+        }
+
+        private boolean syncLiveHealth(LivingEntity living) {
+            float liveHealth = living.getHealth();
+            float liveMax = (float) living.getAttributeValue(Attributes.MAX_HEALTH);
+            boolean changed = Float.compare(projectedHealth, liveHealth) != 0
+                    || Float.compare(maxHealthSnapshot, liveMax) != 0;
+            projectedHealth = liveHealth;
+            maxHealthSnapshot = liveMax;
+            return changed;
+        }
+
+        private boolean isExpired(long now) {
+            return normalTimer.expired(now) && advancedTimer.expired(now) && !shouldRetainExpired(pendingHeal);
         }
 
         private CompoundTag save() {

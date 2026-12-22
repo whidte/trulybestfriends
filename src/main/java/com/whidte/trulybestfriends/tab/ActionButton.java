@@ -1,13 +1,12 @@
 package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.client.PetWaypointTracker;
 import com.whidte.trulybestfriends.network.AreaRecallPacket;
 import com.whidte.trulybestfriends.network.RecallPetPacket;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -19,18 +18,15 @@ import java.util.UUID;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 
-class ActionButton extends AbstractWidget {
-	private static final ResourceLocation ICON_RECALL = new ResourceLocation("truly_best_friends", "textures/gui/empty_bottle.png");
-	private static final ResourceLocation ICON_SUMMON = new ResourceLocation("truly_best_friends", "textures/gui/world_in_a_bottle.png");
-	private static final ResourceLocation ICON_AREA_RECALL = new ResourceLocation("truly_best_friends", "textures/gui/absorption_bottle.png");
+class ActionButton extends TabWidget {
+	private static final ResourceLocation ICON_RECALL = guiTexture("empty_bottle");
+	private static final ResourceLocation ICON_AREA_RECALL = guiTexture("absorption_bottle");
 	private static final int ICON_SIZE = 16;
 
-	private final TrulyScreen screen;
 	private final HoverDelay hoverDelay = new HoverDelay();
 
 	public ActionButton(int x, int y, TrulyScreen screen) {
-		super(x, y, 20, 20, Component.empty());
-		this.screen = screen;
+		super(x, y, 20, 20, screen, Component.empty());
 	}
 
 	private long getLastClickTime() {
@@ -56,7 +52,8 @@ class ActionButton extends AbstractWidget {
 					.setStyle(Style.EMPTY.withColor(ChatFormatting.GRAY));
 		}
 		boolean recalled = screen.isSelectedPetRecalled();
-		if (recalled) {
+		boolean itemForm = screen.isSelectedPetItemForm();
+		if (recalled || itemForm) {
 			return Component.translatable(screen.canSwapToSelectedPet()
 					? "trulybestfriends.ride_swap.label"
 					: "trulybestfriends.action.summon");
@@ -76,32 +73,20 @@ class ActionButton extends AbstractWidget {
 
 		boolean shiftHeld = Screen.hasShiftDown();
 		boolean dead = screen.isSelectedPetDead();
+		boolean itemForm = screen.isSelectedPetItemForm();
 		boolean recalled = screen.isSelectedPetRecalled();
 		this.active = shiftHeld || !dead;
 
-		int frameV;
-		if (dead && !shiftHeld) {
-			frameV = 40;
-		} else {
-			frameV = isHovered() ? 20 : 0;
-		}
-		guiGraphics.blit(WIDGET_BUTTON, getX(), getY(), 0, frameV, 20, 20, 256, 256);
+		blitWidgetFrame(guiGraphics, dead && !shiftHeld ? 40 : (isHovered() ? 20 : 0));
 
-		// Center 16x16 icon
-		ResourceLocation icon;
-		if (shiftHeld) {
-			icon = ICON_AREA_RECALL;
-		} else if (recalled) {
-			icon = ICON_SUMMON;
-		} else {
-			icon = ICON_RECALL;
-		}
+		// 居中 16x16 图标
+		ResourceLocation icon = shiftHeld ? ICON_AREA_RECALL
+				: (recalled || itemForm ? WORLD_IN_A_BOTTLE_ICON : ICON_RECALL);
 		int iconX = getX() + (width - ICON_SIZE) / 2;
 		int iconY = getY() + (height - ICON_SIZE) / 2;
 		guiGraphics.blit(icon, iconX, iconY, 0, 0, ICON_SIZE, ICON_SIZE, ICON_SIZE, ICON_SIZE);
 
-		boolean hovered = mouseX >= getX() && mouseX <= getX() + width
-				&& mouseY >= getY() && mouseY <= getY() + height;
+		boolean hovered = isPointInside(mouseX, mouseY);
 		boolean tooltipReady = hoverDelay.isReady(hovered ? this : null);
 		if (hovered) {
 			if (shiftHeld || tooltipReady) {
@@ -115,8 +100,10 @@ class ActionButton extends AbstractWidget {
 	public void onClick(double mouseX, double mouseY) {
 		if (!screen.hasSelection()) return;
 
-		// Shift-held: area recall — ignores cooldown and dead state
+		// 按住 Shift：区域收回——忽略冷却和死亡状态
 		if (Screen.hasShiftDown()) {
+			// 客户端不知道服务端最终收走了哪几只，按同一套距离口径把身边 range 格内的点一起清掉。
+			PetWaypointTracker.dismissWithin(screen.areaRecallRange);
 			trulybestfriends.CHANNEL.sendToServer(new AreaRecallPacket(screen.areaRecallRange));
 			return;
 		}
@@ -127,21 +114,27 @@ class ActionButton extends AbstractWidget {
 		UUID uuid = screen.getSelectedUuid();
 		CompoundTag nbt = screen.getSelectedNbt();
 		boolean currentlyRecalled = nbt != null && nbt.getBoolean("Recalled");
+		boolean currentlyItemForm = false;
 
-		if (!currentlyRecalled && nbt != null && Config.recallRange >= 0
+		if (!currentlyRecalled && !currentlyItemForm && nbt != null && Config.recallRange >= 0
 				&& !screen.isPetOnShoulder(uuid) && isOutOfRange(nbt)) {
 			return;
 		}
 
 		setLastClickTime(now);
+		// 这一下是「召唤」还是「收回」都会让宠物离开原来标的位置（召唤=挪到玩家身边，
+		// 收回=进了磁盘），旧位置的临时点都作废，两个方向一并删。
+		PetWaypointTracker.dismiss(uuid);
 		trulybestfriends.CHANNEL.sendToServer(new RecallPetPacket(uuid));
 
-		if (nbt != null) {
+		if (nbt != null && !currentlyItemForm) {
 			if (currentlyRecalled) {
+				screen.clearOptimisticBoundRecalled(uuid, true);
 				nbt.remove("Recalled");
 			} else {
 				nbt.putBoolean("Recalled", true);
 			}
+			screen.markNbtCacheMutated();
 		}
 	}
 
@@ -165,11 +158,6 @@ class ActionButton extends AbstractWidget {
 		}
 
 		return false;
-	}
-
-	@Override
-	protected void updateWidgetNarration(NarrationElementOutput narration) {
-		this.defaultButtonNarrationText(narration);
 	}
 
 	private Component getAreaRecallTooltip() {

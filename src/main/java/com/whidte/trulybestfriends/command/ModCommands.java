@@ -1,18 +1,26 @@
 package com.whidte.trulybestfriends.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.network.OpenPetScreenPacket;
+import com.whidte.trulybestfriends.network.PetIOUtil;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.UuidArgument;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -26,11 +34,18 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.ToDoubleFunction;
 
-/** Registers {@code /tbf} commands and the manual-registration item interaction. */
+/** Registers {@code /tbf} commands and the manual-registration item interaction (Fabric). */
 public class ModCommands {
     private static final double PICK_REACH = 5.0D;
+    private static final double SUGGEST_RADIUS = 8.0D;
+    private static final int SUGGEST_LIMIT = 8;
     private static final long CLEAR_CONFIRMATION_TIMEOUT_MS = 30_000L;
     private static final java.util.Map<UUID, Long> pendingClearConfirmations =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -44,44 +59,118 @@ public class ModCommands {
     }
 
     private static void onRegisterCommands(CommandDispatcher<CommandSourceStack> dispatcher,
-                                           net.minecraft.commands.CommandBuildContext buildContext,
-                                           net.minecraft.commands.Commands.CommandSelection environment) {
-        dispatcher.register(
-                Commands.literal("tbf")
-                        .then(Commands.literal("load")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> loadPointedPet(ctx.getSource()))
-                                .then(Commands.literal("master")
-                                        .requires(source -> source.hasPermission(2))
-                                        .executes(ctx -> forceLoadPointedPet(ctx.getSource()))))
-                        .then(Commands.literal("autoRegisterBlacklist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.AUTO_REGISTER_BLACKLIST)))
-                        .then(Commands.literal("noReviveWhitelist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.NO_REVIVE_WHITELIST)))
-                        .then(Commands.literal("clearOnDeathWhitelist")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> addPointedEntityType(ctx.getSource(),
-                                        Config.EntityTypeList.CLEAR_ON_DEATH_WHITELIST)))
-                        .then(Commands.literal("clear")
-                                .requires(source -> source.hasPermission(2))
-                                .executes(ctx -> requestClear(ctx.getSource()))
-                                .then(Commands.literal("confirm")
-                                        .executes(ctx -> confirmClear(ctx.getSource()))))
+                                           CommandBuildContext buildContext,
+                                           Commands.CommandSelection environment) {
+        var root = Commands.literal("tbf")
+                .then(Commands.literal("load")
+                        .requires(source -> source.hasPermission(2))
+                        .executes(ctx -> loadPointedPet(ctx.getSource(), false))
+                        .then(Commands.literal("master")
+                                .executes(ctx -> loadPointedPet(ctx.getSource(), true))));
+        for (Config.EntityTypeList list : Config.EntityTypeList.values()) {
+            root.then(Commands.literal(list.commandLiteral())
+                    .requires(source -> source.hasPermission(2))
+                    .executes(ctx -> addPointedEntityType(ctx.getSource(), list)));
+        }
+        dispatcher.register(root
+                .then(Commands.literal("clear")
+                        .requires(source -> source.hasPermission(2))
+                        .executes(ctx -> requestClear(ctx.getSource()))
+                        .then(Commands.literal("confirm")
+                                .executes(ctx -> confirmClear(ctx.getSource()))))
+                .then(Commands.literal("open")
+                        .then(Commands.argument("pet", UuidArgument.uuid())
+                                .suggests(ModCommands::suggestNearbyEntityUuids)
+                                .executes(ctx -> openPetTab(ctx.getSource(),
+                                        UuidArgument.getUuid(ctx, "pet")))))
         );
+    }
+
+    private static int openPetTab(CommandSourceStack source, UUID petUuid) throws CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        boolean owned = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile().exists()
+                || PetIOUtil.getShoulderEntity(player, petUuid) != null;
+        if (!owned) {
+            source.sendFailure(Component.translatable("trulybestfriends.command.open.unknown_pet"));
+            return 0;
+        }
+        OpenPetScreenPacket.send(player, petUuid);
+        return 1;
+    }
+
+    private static CompletableFuture<Suggestions> suggestNearbyEntityUuids(
+            CommandContext<CommandSourceStack> context, SuggestionsBuilder builder) {
+        ServerPlayer player = context.getSource().getPlayer();
+        if (player == null) return builder.buildFuture();
+
+        Entity crosshair = pickPointedEntity(player, SUGGEST_RADIUS);
+        if (crosshair instanceof Player) crosshair = null;
+
+        Vec3 eye = player.getEyePosition(1.0F);
+        List<Entity> candidates = player.serverLevel().getEntitiesOfClass(
+                Entity.class,
+                player.getBoundingBox().inflate(SUGGEST_RADIUS),
+                entity -> !entity.isSpectator() && entity.isPickable()
+                        && !entity.equals(player) && !(entity instanceof Player));
+
+        String remaining = builder.getRemainingLowerCase();
+        for (Entity entity : orderForSuggestion(crosshair, candidates,
+                candidate -> candidate.distanceToSqr(eye), SUGGEST_LIMIT)) {
+            String uuid = entity.getUUID().toString();
+            if (!remaining.isEmpty() && !uuid.startsWith(remaining)) continue;
+            builder.suggest(uuid, suggestionTooltip(entity, player, entity == crosshair));
+        }
+        return builder.buildFuture();
+    }
+
+    static <T> List<T> orderForSuggestion(T crosshair, List<T> candidates,
+                                          ToDoubleFunction<T> distance, int limit) {
+        List<T> ordered = new ArrayList<>(candidates);
+        ordered.sort(Comparator.<T, Boolean>comparing(candidate -> candidate != crosshair)
+                .thenComparingDouble(distance));
+        if (limit >= 0 && ordered.size() > limit) {
+            return new ArrayList<>(ordered.subList(0, limit));
+        }
+        return ordered;
+    }
+
+    private static Component suggestionTooltip(Entity entity, ServerPlayer viewer, boolean crosshair) {
+        MutableComponent tooltip = Component.empty();
+        if (crosshair) {
+            tooltip.append(Component.translatable("trulybestfriends.command.open.suggest.crosshair"))
+                    .append(Component.literal(" · "));
+        }
+        tooltip.append(entity.getDisplayName())
+                .append(Component.literal(" · "))
+                .append(Component.literal(entityTypeId(entity)))
+                .append(Component.literal(" · "))
+                .append(Component.translatable("trulybestfriends.command.open.suggest.distance",
+                        Math.round(Math.sqrt(entity.distanceToSqr(viewer.position())))));
+
+        UUID owner = trulybestfriends.getCompatOwnerUUID(entity);
+        if (owner != null && owner.equals(viewer.getUUID())) {
+            tooltip.append(Component.literal(" · "))
+                    .append(Component.translatable("trulybestfriends.command.open.suggest.own_pet"));
+        }
+        return tooltip;
+    }
+
+    private static String entityTypeId(Entity entity) {
+        var id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        return id != null ? id.toString() : entity.getType().getDescription().getString();
+    }
+
+    private static Entity requirePointedEntity(CommandSourceStack source, ServerPlayer player, String noEntityKey) {
+        Entity pointed = pickPointedEntity(player);
+        if (pointed == null) source.sendFailure(Component.translatable(noEntityKey));
+        return pointed;
     }
 
     private static int addPointedEntityType(CommandSourceStack source, Config.EntityTypeList list)
             throws CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.command.no_entity"));
-            return 0;
-        }
+        Entity pointed = requirePointedEntity(source, player, "trulybestfriends.command.no_entity");
+        if (pointed == null) return 0;
 
         var entityTypeId = BuiltInRegistries.ENTITY_TYPE.getKey(pointed.getType());
         if (entityTypeId == null) {
@@ -90,11 +179,7 @@ public class ModCommands {
         }
 
         String id = entityTypeId.toString();
-        String listKey = switch (list) {
-            case AUTO_REGISTER_BLACKLIST -> "trulybestfriends.command.list.auto_register_blacklist";
-            case NO_REVIVE_WHITELIST -> "trulybestfriends.command.list.no_revive_whitelist";
-            case CLEAR_ON_DEATH_WHITELIST -> "trulybestfriends.command.list.clear_on_death_whitelist";
-        };
+        String listKey = "trulybestfriends.command.list." + list.translationSuffix();
         try {
             if (!Config.addEntityType(list, id)) {
                 source.sendFailure(Component.translatable(
@@ -151,12 +236,10 @@ public class ModCommands {
 
     private static InteractionResult onEntityInteract(Player player, Level world, InteractionHand hand,
                                                       Entity target, EntityHitResult hitResult) {
-        if (!(player instanceof ServerPlayer serverPlayer)) return InteractionResult.PASS;
-        // Fabric fires UseEntityCallback for both the INTERACT_AT and the INTERACT
-        // packets, so a single click would run the registration twice (and consume
-        // the register item twice). Only react to the position-less interact call,
-        // which is the hook the Forge version listens to (EntityInteract).
+        if (world.isClientSide() || !(player instanceof ServerPlayer serverPlayer)) return InteractionResult.PASS;
+        // Fabric fires UseEntityCallback for both INTERACT_AT and INTERACT; react only once.
         if (hitResult != null) return InteractionResult.PASS;
+        trulybestfriends.invalidateOwnerlessCache(target.getUUID());
         ItemStack heldItem = serverPlayer.getItemInHand(hand);
         var heldItemId = BuiltInRegistries.ITEM.getKey(heldItem.getItem());
         if (heldItemId == null || !heldItemId.toString().equals(Config.manualRegisterItem)) {
@@ -177,30 +260,11 @@ public class ModCommands {
         return InteractionResult.SUCCESS;
     }
 
-    private static int loadPointedPet(CommandSourceStack source) throws CommandSyntaxException {
+    private static int loadPointedPet(CommandSourceStack source, boolean force) throws CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.no_entity"));
-            return 0;
-        }
-
-        return loadPet(source, player, pointed, true);
-    }
-
-    private static int forceLoadPointedPet(CommandSourceStack source) throws CommandSyntaxException {
-        ServerPlayer player = source.getPlayerOrException();
-        Entity pointed = pickPointedEntity(player);
-        if (pointed == null) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.no_entity"));
-            return 0;
-        }
-        if (pointed instanceof Player) {
-            source.sendFailure(Component.translatable("trulybestfriends.load.master.not_living"));
-            return 0;
-        }
-
+        Entity pointed = requirePointedEntity(source, player, "trulybestfriends.load.no_entity");
+        if (pointed == null) return 0;
+        if (!force) return loadPet(source, player, pointed, true);
         trulybestfriends.LoadResult result = trulybestfriends.tryForceLoadPet(pointed, player, player.serverLevel());
         return reportLoadResult(source, pointed, result,
                 "trulybestfriends.load.master.success",
@@ -210,6 +274,13 @@ public class ModCommands {
     private static int loadPet(CommandSourceStack source, ServerPlayer player, Entity pointed,
                                boolean informAdmins) {
         ServerLevel level = player.serverLevel();
+
+        java.util.Optional<trulybestfriends.LoadResult> claimed =
+                trulybestfriends.tryClaimOwnerlessPet(player, pointed, level);
+        if (claimed.isPresent()) {
+            return reportLoadResult(source, pointed, claimed.get(),
+                    "trulybestfriends.load.claimed", "trulybestfriends.load.not_a_pet", informAdmins);
+        }
 
         UUID ownerUUID = trulybestfriends.getCompatOwnerUUID(pointed);
         if (ownerUUID != null
@@ -248,16 +319,20 @@ public class ModCommands {
     }
 
     private static Entity pickPointedEntity(ServerPlayer player) {
+        return pickPointedEntity(player, PICK_REACH);
+    }
+
+    private static Entity pickPointedEntity(ServerPlayer player, double reach) {
         Vec3 eye = player.getEyePosition(1.0F);
         Vec3 view = player.getLookAngle();
-        Vec3 end = eye.add(view.scale(PICK_REACH));
+        Vec3 end = eye.add(view.scale(reach));
         AABB box = player.getBoundingBox()
-                .expandTowards(view.scale(PICK_REACH))
+                .expandTowards(view.scale(reach))
                 .inflate(1.0D);
         EntityHitResult hit = ProjectileUtil.getEntityHitResult(
                 player, eye, end, box,
-                entity -> !entity.isSpectator() && entity.isPickable() && !entity.equals(player),
-                PICK_REACH * PICK_REACH);
+                e -> !e.isSpectator() && e.isPickable() && !e.equals(player),
+                reach * reach);
         return hit == null ? null : hit.getEntity();
     }
 }

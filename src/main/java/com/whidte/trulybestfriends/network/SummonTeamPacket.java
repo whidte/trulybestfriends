@@ -3,53 +3,38 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.server.level.ServerPlayer;
-import com.whidte.trulybestfriends.network.PacketContext;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
 
-/**
- * Client → Server: summon every summonable member of one formation team.
- *
- * Reuses the existing summon paths ({@link RecallPetPacket} /
- * {@link TeleportPetToPlayerPacket}) without ride-swap. Dead pets are
- * skipped silently; unloaded members go through the force-load summon path.
- */
-public class SummonTeamPacket {
-    private final int colorIndex;
-
-    public SummonTeamPacket(int colorIndex) {
-        this.colorIndex = colorIndex;
-    }
-
-    public static void encode(SummonTeamPacket packet, FriendlyByteBuf buf) {
-        buf.writeVarInt(packet.colorIndex);
-    }
-
-    public static SummonTeamPacket decode(FriendlyByteBuf buf) {
-        return new SummonTeamPacket(buf.readVarInt());
-    }
+/** 客户端 → 服务端：召唤某一阵型队伍中所有可召唤的成员。 */
+public record SummonTeamPacket(int colorIndex) {
+    public static void encode(SummonTeamPacket packet, FriendlyByteBuf buf) { buf.writeVarInt(packet.colorIndex); }
+    public static SummonTeamPacket decode(FriendlyByteBuf buf) { return new SummonTeamPacket(buf.readVarInt()); }
 
     public static void handle(SummonTeamPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
+        PacketSupport.onServer(ctx, player -> {
             String color = PetTeamData.colorAt(packet.colorIndex);
             Path ownerDir = PetIOUtil.getOwnerDir(player);
             try {
                 CompoundTag data = PetTeamData.teamData(ownerDir);
+                Set<UUID> releasedBoundGroups = new HashSet<>();
                 for (UUID uuid : PetTeamData.memberUuids(data, color)) {
                     File nbtFile = ownerDir.resolve(uuid + ".nbt").toFile();
                     if (!nbtFile.exists()) continue;
                     CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
                     if (PetDeathState.isDeadSnapshot(nbt)) continue;
-                    // No "Lost" filter: an unloaded member can still be summoned
-                    // through TeleportPetToPlayerPacket's force-load path.
-                    if (!nbt.contains("Pos") || !nbt.contains("Dimension")) continue;
-                    if (nbt.getBoolean("Recalled")) {
+                    boolean itemForm = false;
+                    boolean recalled = nbt.getBoolean("Recalled");
+                    if (!recalled && !itemForm && (!nbt.contains("Pos") || !nbt.contains("Dimension"))) continue;
+                    if (recalled && BoundRecallGroup.isBoundRecalled(nbt)) {
+                        UUID groupId = BoundRecallGroup.getGroupId(nbt);
+                        if (groupId != null && !releasedBoundGroups.add(groupId)) continue;
+                    }
+                    if (recalled || itemForm) {
                         RecallPetPacket.handleWithoutRideSwap(uuid, ctx);
                     } else {
                         TeleportPetToPlayerPacket.handleWithoutRideSwap(uuid, ctx);
@@ -60,6 +45,5 @@ public class SummonTeamPacket {
                         color, player.getGameProfile().getName(), e.getMessage());
             }
         });
-        ctx.setPacketHandled(true);
     }
 }

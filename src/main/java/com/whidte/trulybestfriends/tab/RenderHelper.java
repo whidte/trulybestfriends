@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.core.registries.BuiltInRegistries;
 import org.joml.Matrix4f;
@@ -22,17 +23,15 @@ import org.joml.Vector3f;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_X;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_Y;
 
-/** Shared low-level rendering helpers used by multiple tab UI classes. */
+/** 多个标签页界面类共用的底层渲染辅助方法。 */
 final class RenderHelper {
 	private static final String[] FACING_PART_NAMES = {"head", "neck", "head1", "neck1", "skull", "jaw"};
 
 	private RenderHelper() {}
 
 	static boolean isMultipartPreview(LivingEntity entity) {
-		net.minecraft.world.entity.Entity[] parts =
-				com.whidte.trulybestfriends.compat.PartEntityCompat.getParts(entity);
 		return entity.getScale() > 1.0001f
-				|| parts.length > 0;
+				|| com.whidte.trulybestfriends.compat.PartEntityCompat.getParts(entity).length > 0;
 	}
 
 	static void applyPreviewRotation(LivingEntity entity, boolean multipart,
@@ -46,72 +45,129 @@ final class RenderHelper {
 		}
 
 		entity.yBodyRot = 180f + horizontalRotation * 20f;
+		// 必须同步 yBodyRotO，否则 LivingEntityRenderer 的 rotLerp 会从旧的
+		// yBodyRotO（通常为 0）绕到 yBodyRot，得到 ±360° 的差值；
+		entity.yBodyRotO = entity.yBodyRot;
 		entity.setYRot(180f + horizontalRotation * 40f);
-		float pitch = -verticalRotation * 20f;
+		entity.yRotO = entity.getYRot();
+		// 角度先归一化：部分模组模型会把 headPitch 转成弧度后再除以部件数，1460° 会被当成 162°
+		// 而不是 20°，导致脖子和头被拧歪。
+		float pitch = Mth.wrapDegrees(-verticalRotation * 20f);
 		if (unclampedPitch) TrulyConstants.setXRotUnclamped(entity, pitch);
 		else entity.setXRot(pitch);
 		entity.yHeadRot = entity.yHeadRotO = entity.yBodyRot;
 	}
 
 	/**
-	 * Render an entity in the GUI with float-precision scale, replicating
+	 * 在界面中以浮点精度缩放渲染实体，复刻
 	 * {@link net.minecraft.client.gui.screens.inventory.InventoryScreen#renderEntityInInventory}
-	 * but accepting a float scale instead of int.  The vanilla method casts
-	 * the int scale to float internally, so this version simply skips the
-	 * truncation.
+	 * 但接受 float 缩放值而非 int。原版方法内部会把 int 缩放值转为
+	 * float，因此本版本只是省去了截断。
 	 */
 	static void renderEntityInInventory(GuiGraphics g, int x, int y, float scale,
 	                                     Quaternionf pose, Quaternionf cameraOrientation,
 	                                     LivingEntity entity) {
 		g.pose().pushPose();
-		g.pose().translate((double) x, (double) y, 50.0);
-		g.pose().mulPoseMatrix(new Matrix4f().scaling(scale, scale, -scale));
-		g.pose().mulPose(pose);
-		Lighting.setupForEntityInInventory();
 		EntityRenderDispatcher dispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
-		if (cameraOrientation != null) {
-			dispatcher.overrideCameraOrientation(new Quaternionf(cameraOrientation).conjugate());
+		try {
+			g.pose().translate((double) x, (double) y, 50.0);
+			g.pose().mulPoseMatrix(new Matrix4f().scaling(scale, scale, -scale));
+			g.pose().mulPose(pose);
+			Lighting.setupForEntityInInventory();
+			if (cameraOrientation != null) {
+				dispatcher.overrideCameraOrientation(new Quaternionf(cameraOrientation).conjugate());
+			}
+			dispatcher.setRenderShadow(false);
+			RenderSystem.runAsFancy(() ->
+					dispatcher.render(entity, 0.0, 0.0, 0.0, 0.0f, 1.0f,
+							g.pose(), g.bufferSource(), 15728880));
+			g.flush();
+		} finally {
+			dispatcher.setRenderShadow(true);
+			g.pose().popPose();
+			Lighting.setupFor3DItems();
 		}
-		dispatcher.setRenderShadow(false);
-		RenderSystem.runAsFancy(() ->
-				dispatcher.render(entity, 0.0, 0.0, 0.0, 0.0f, 1.0f,
-						g.pose(), g.bufferSource(), 15728880));
-		g.flush();
-		dispatcher.setRenderShadow(true);
-		g.pose().popPose();
-		Lighting.setupFor3DItems();
 	}
 
-	/**
-	 * Render a small pet preview (formation slot / drag ghost) using the same
-	 * pose logic as the pet-list entries, anchored by the entity's feet at (x, y).
-	 */
-	static void renderMiniPet(GuiGraphics g, int x, int y, float baseSize, LivingEntity pet) {
+	static void withBlend(Runnable renderer) {
+		RenderSystem.enableBlend();
+		RenderSystem.defaultBlendFunc();
+		try {
+			renderer.run();
+		} finally {
+			RenderSystem.disableBlend();
+		}
+	}
+
+	static void withScissor(GuiGraphics g, int left, int top, int right, int bottom, Runnable renderer) {
+		g.enableScissor(left, top, right, bottom);
+		try {
+			renderer.run();
+		} finally {
+			g.disableScissor();
+		}
+	}
+
+	static int villagerThumbY(int barY, int barHeight, int scrollValue, int maxScroll) {
+		return maxScroll > 0
+				? barY + (int) ((barHeight - TrulyConstants.SCROLLBAR_THUMB_HEIGHT) * ((float) scrollValue / maxScroll))
+				: barY;
+	}
+
+	static float villagerDragProgress(double mouseY, int barY, int barHeight) {
+		int maxThumbY = barHeight - TrulyConstants.SCROLLBAR_THUMB_HEIGHT;
+		return maxThumbY > 0
+				? Mth.clamp(((float) mouseY - barY - TrulyConstants.SCROLLBAR_THUMB_HEIGHT / 2f) / maxThumbY, 0f, 1f)
+				: 0f;
+	}
+
+	static void renderVillagerScrollbar(GuiGraphics g, int barX, int barY, int barHeight,
+	                                    int scrollValue, int maxScroll) {
+		int thumbY = villagerThumbY(barY, barHeight, scrollValue, maxScroll);
+		int u = maxScroll > 0 ? 0 : 6;
+		g.blit(TrulyConstants.VILLAGER_TEXTURE, barX, thumbY, u, 199,
+				TrulyConstants.SCROLLBAR_WIDTH, TrulyConstants.SCROLLBAR_THUMB_HEIGHT, 512, 256);
+	}
+
+	private static final Quaternionf MINI_NORMAL_QUAT = new Quaternionf().rotateZ((float) Math.PI)
+			.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+	private static final Quaternionf MINI_NORMAL_QUAT_PITCH = new Quaternionf()
+			.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+	private static final Quaternionf MINI_MULTIPART_QUAT_PITCH = new Quaternionf()
+			.rotateX(-multipartPitchRadians(DEFAULT_ROT_Y));
+	private static final java.util.Map<String, Quaternionf> MINI_MULTIPART_QUATS =
+			new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** 使用默认角度渲染宠物预览（列表条目、轮盘槽位、编队槽位与拖动残影共用）。 */
+	static void renderDefaultPreview(GuiGraphics g, int x, int y, float baseSize,
+	                                 LivingEntity pet, boolean unclampedPitch) {
 		float scale = TrulyScreen.computePreviewScale(pet, baseSize);
 		boolean multipart = isMultipartPreview(pet);
 		Quaternionf quat;
 		Quaternionf quatPitch;
 		if (multipart) {
-			float pitch = multipartPitchRadians(DEFAULT_ROT_Y);
-			quat = buildMultipartPose(
-					detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0f * ((float) Math.PI / 180f),
-					pitch);
-			quatPitch = new Quaternionf().rotateX(-pitch);
+			String typeKey = pet.getType().builtInRegistryHolder().key().location().toString();
+			quat = MINI_MULTIPART_QUATS.computeIfAbsent(typeKey, ignored ->
+					buildMultipartPose(
+							detectMultipartYBase(pet) - DEFAULT_ROT_X * 20.0f * ((float) Math.PI / 180f),
+							multipartPitchRadians(DEFAULT_ROT_Y)));
+			quatPitch = MINI_MULTIPART_QUAT_PITCH;
 		} else {
-			quat = new Quaternionf().rotateZ((float) Math.PI)
-					.rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
-			quatPitch = new Quaternionf().rotateX(DEFAULT_ROT_Y * 20.0f * ((float) Math.PI / 180f));
+			quat = MINI_NORMAL_QUAT;
+			quatPitch = MINI_NORMAL_QUAT_PITCH;
 		}
-
-		applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, true);
-
+		applyPreviewRotation(pet, multipart, DEFAULT_ROT_X, DEFAULT_ROT_Y, unclampedPitch);
 		renderEntityInInventory(g, x, y, scale, quat, quatPitch, pet);
 	}
 
+	/** 渲染小型宠物预览（编队槽位 / 拖动残影）。 */
+	static void renderMiniPet(GuiGraphics g, int x, int y, float baseSize, LivingEntity pet) {
+		renderDefaultPreview(g, x, y, baseSize, pet, true);
+	}
+
 	/**
-	 * Builds a multipart preview pose with pitch in view space.  Pitch must be
-	 * composed before yaw so vertical dragging keeps the same screen-space axis
-	 * at every horizontal viewing angle.
+	 * 构建多部件预览姿态，俯仰角位于视图空间。俯仰角必须先于偏航角合成，
+	 * 这样垂直拖动在每个水平视角下都能保持相同的屏幕空间轴向。
 	 */
 	static Quaternionf buildMultipartPose(float yawRadians, float pitchRadians) {
 		return new Quaternionf()
@@ -125,21 +181,21 @@ final class RenderHelper {
 	}
 
 	// ------------------------------------------------------------------
-	//  Multipart entity Y-facing auto-detection
+	//  多部件实体 Y 朝向自动检测
 	// ------------------------------------------------------------------
 
 	private static final java.util.Map<String, Float> MULTIPART_Y_BASE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
 	/**
-	 * Auto-detect the Y-axis base rotation (in radians) for a multipart
-	 * entity by examining its model's head/neck part position.
+	 * 通过检查多部件实体模型的头部/颈部部件位置，自动检测其 Y 轴基础
+	 * 旋转（单位为弧度）。
 	 * <p>
-	 * Minecraft's model convention: -Z is "forward" (where the head is).
-	 * Standard models (e.g. Ender Dragon) have head at -Z → return 0.
-	 * Non-standard models (e.g. Ice &amp; Fire dragons) have head at +Z →
-	 * return PI so the model is flipped to face the camera.
+	 * Minecraft 的模型约定：-Z 为“前方”（头部所在方向）。
+	 * 标准模型（例如末影龙）头部在 -Z → 返回 0。
+	 * 非标准模型（例如 Ice &amp; Fire 的龙）头部在 +Z →
+	 * 返回 PI，使模型翻转以面向摄像机。
 	 * <p>
-	 * Results are cached per entity type id.
+	 * 结果按实体类型 id 缓存。
 	 */
 	static float detectMultipartYBase(LivingEntity entity) {
 		String typeKey = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
@@ -160,7 +216,7 @@ final class RenderHelper {
 			if (renderer instanceof LivingEntityRenderer livingRenderer) {
 				model = livingRenderer.getModel();
 			} else {
-				model = getModelFromRenderer(renderer);
+				model = findFieldValue(renderer, "model", EntityModel.class);
 			}
 			if (model != null) {
 				Float z = findFacingPartZ(model);
@@ -171,7 +227,7 @@ final class RenderHelper {
 	}
 
 	private static Float findFacingPartZ(EntityModel<?> model) {
-		ModelPart root = getModelRoot(model);
+		ModelPart root = findFieldValue(model, "root", ModelPart.class);
 		if (root != null) {
 			for (String name : FACING_PART_NAMES) {
 				Float z = findPartLocalZ(root, name);
@@ -183,25 +239,6 @@ final class RenderHelper {
 			if (z != null) return z;
 		}
 		return null;
-	}
-
-	/** Access the protected {@code root} field of Model via reflection. */
-	private static ModelPart getModelRoot(EntityModel<?> model) {
-		try {
-			java.lang.reflect.Field f = net.minecraft.client.model.Model.class.getDeclaredField("root");
-			f.setAccessible(true);
-			return (ModelPart) f.get(model);
-		} catch (Exception ignored) {
-			return null;
-		}
-	}
-
-	/**
-	 * For renderers that don't extend LivingEntityRenderer (e.g.
-	 * EnderDragonRenderer), access the private "model" field via reflection.
-	 */
-	private static EntityModel<?> getModelFromRenderer(EntityRenderer<?> renderer) {
-		return findFieldValue(renderer, "model", EntityModel.class);
 	}
 
 	private static Float getModelPartFieldZ(EntityModel<?> model, String name) {
@@ -227,8 +264,8 @@ final class RenderHelper {
 	}
 
 	/**
-	 * Search the model hierarchy for a child named {@code name} and return
-	 * its local Z offset (in model units, already divided by 16).
+	 * 在模型层级中查找名为 {@code name} 的子部件，并返回
+	 * 其局部 Z 偏移（单位为模型单位，已除以 16）。
 	 */
 	@SuppressWarnings("unchecked")
 	private static Float findPartLocalZ(ModelPart root, String name) {
@@ -252,7 +289,7 @@ final class RenderHelper {
 		return null;
 	}
 
-	/** Tile a texture horizontally with a repeating source region, respecting destination bounds. */
+	/** 使用重复的源区域沿水平方向平铺纹理，并遵循目标区域边界。 */
 	static void tileBlitH(GuiGraphics g, ResourceLocation tex, int x, int y, int drawW, int drawH,
 	                      int u, int v, int srcW, int srcH, int texW, int texH) {
 		int drawn = 0;
@@ -263,14 +300,47 @@ final class RenderHelper {
 		}
 	}
 
-	/** Draw a Component at (x, y) using direct batch rendering. */
+	/** 九宫格绘制：四角固定 slice×slice，四条边与中心按目标尺寸拉伸填充。
+	 *  <p>目标尺寸与源尺寸一致时退化成一次 blit，不做无谓的九次绘制。</p> */
+	static void blitNineSlice(GuiGraphics g, ResourceLocation tex, int x, int y, int w, int h,
+	                          int u, int v, int srcW, int srcH, int slice, int texW, int texH) {
+		if (w == srcW && h == srcH) {
+			g.blit(tex, x, y, w, h, u, v, srcW, srcH, texW, texH);
+			return;
+		}
+		int sw = srcW - slice * 2;
+		int sh = srcH - slice * 2;
+		int dw = w - slice * 2;
+		int dh = h - slice * 2;
+		if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) {
+			// 目标比两角还窄（或源本身不够切），退回整张拉伸，避免负宽高
+			g.blit(tex, x, y, w, h, u, v, srcW, srcH, texW, texH);
+			return;
+		}
+		// 四角：尺寸恒定，永不拉伸
+		g.blit(tex, x, y, slice, slice, u, v, slice, slice, texW, texH);
+		g.blit(tex, x + w - slice, y, slice, slice, u + srcW - slice, v, slice, slice, texW, texH);
+		g.blit(tex, x, y + h - slice, slice, slice, u, v + srcH - slice, slice, slice, texW, texH);
+		g.blit(tex, x + w - slice, y + h - slice, slice, slice,
+				u + srcW - slice, v + srcH - slice, slice, slice, texW, texH);
+		// 上下边：只横向拉伸
+		g.blit(tex, x + slice, y, dw, slice, u + slice, v, sw, slice, texW, texH);
+		g.blit(tex, x + slice, y + h - slice, dw, slice, u + slice, v + srcH - slice, sw, slice, texW, texH);
+		// 左右边：只纵向拉伸
+		g.blit(tex, x, y + slice, slice, dh, u, v + slice, slice, sh, texW, texH);
+		g.blit(tex, x + w - slice, y + slice, slice, dh, u + srcW - slice, v + slice, slice, sh, texW, texH);
+		// 中心：双向拉伸
+		g.blit(tex, x + slice, y + slice, dw, dh, u + slice, v + slice, sw, sh, texW, texH);
+	}
+
+	/** 使用直接批渲染在 (x, y) 处绘制一个 Component。 */
 	static void drawString(GuiGraphics g, Font font, Component text, int x, int y, int color) {
 		font.drawInBatch(text.getVisualOrderText(), x, y, color, false,
 				g.pose().last().pose(), g.bufferSource(),
 				Font.DisplayMode.NORMAL, 0, 15728880);
 	}
 
-	/** Draw a Component with horizontal scrolling when its width exceeds maxWidth. */
+	/** 绘制一个 Component，当其宽度超过 maxWidth 时水平滚动。 */
 	static void drawScrollingString(GuiGraphics g, Font font, Component text, int x, int y, int maxWidth, int color) {
 		int textWidth = font.width(text);
 		if (textWidth <= maxWidth) {

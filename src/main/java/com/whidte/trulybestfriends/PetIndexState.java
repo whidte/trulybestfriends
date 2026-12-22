@@ -6,7 +6,7 @@ import net.minecraft.nbt.Tag;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 
-/** Mutates fields stored inside one pet UUID node without replacing sibling data. */
+/** 修改存储在单个宠物 UUID 节点内的字段，而不替换同级数据。 */
 public final class PetIndexState {
     private PetIndexState() {}
 
@@ -41,10 +41,8 @@ public final class PetIndexState {
                 CompoundTag type = player.getCompound(typeKey);
                 for (String uuidText : type.getAllKeys()) {
                     if (!type.contains(uuidText, Tag.TAG_COMPOUND)) continue;
-                    try {
-                        if (visitor.test(UUID.fromString(uuidText), type.getCompound(uuidText))) return true;
-                    } catch (IllegalArgumentException ignored) {
-                    }
+                    UUID uuid = TbfOwnerTag.parse(uuidText);
+                    if (uuid != null && visitor.test(uuid, type.getCompound(uuidText))) return true;
                 }
             }
         }

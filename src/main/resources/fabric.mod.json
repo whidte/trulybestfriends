@@ -31,6 +31,9 @@
   },
   "suggests": {
     "ftbteams": "*",
-    "l2tabs": "*"
+    "jade": "*",
+    "travelersbackpack": "*",
+    "sophisticatedbackpacks": "*",
+    "trinkets": "*"
   }
 }

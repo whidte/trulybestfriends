@@ -3,6 +3,7 @@ package com.whidte.trulybestfriends.tab;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -17,40 +18,71 @@ import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.core.registries.BuiltInRegistries;
 
 /**
- * Handles all disk I/O for pet NBT data.
- * Used by TrulyScreen to load and refresh pet data from the world save directory.
- * Entity creation is deferred to TrulyScreen/PetEntry on demand.
+ * 处理宠物 NBT 数据的全部磁盘 I/O。
+ * 由 TrulyScreen 用于从世界存档目录加载和刷新宠物数据。
+ * 实体的创建推迟到 TrulyScreen/PetEntry 按需进行。
  */
-final class PetDataLoader {
+public final class PetDataLoader {
+	private static final int MAX_CUSTOM_NAME_CACHE = 512;
+	private static final Map<String, Component> CUSTOM_NAME_CACHE = new LinkedHashMap<>(64, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, Component> eldest) {
+			return size() > MAX_CUSTOM_NAME_CACHE;
+		}
+	};
 
 	private PetDataLoader() {}
 
-	static Component displayName(Minecraft minecraft, CompoundTag nbt) {
-		if (nbt.contains("CustomName") && minecraft.level != null) {
+	public static void clearCache() {
+		CUSTOM_NAME_CACHE.clear();
+	}
+
+	static Component customName(Minecraft minecraft, CompoundTag nbt) {
+		if (nbt != null && nbt.contains("CustomName") && minecraft.level != null) {
+			String raw = nbt.getString("CustomName");
+			Component cached = CUSTOM_NAME_CACHE.get(raw);
+			if (cached != null) return cached;
 			try {
-				return Component.Serializer.fromJson(nbt.getString("CustomName"));
+				Component parsed = Component.Serializer.fromJson(raw);
+				if (parsed != null && !parsed.getString().isEmpty()) {
+					CUSTOM_NAME_CACHE.put(raw, parsed);
+					return parsed;
+				}
 			} catch (Exception ignored) {}
 		}
-		ResourceLocation id = ResourceLocation.tryParse(nbt.getString("EntityType"));
-		var type = id != null ? BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null) : null;
+		return null;
+	}
+
+	static net.minecraft.world.entity.EntityType<?> entityType(String key) {
+		ResourceLocation id = key != null ? ResourceLocation.tryParse(key) : null;
+		return id != null ? BuiltInRegistries.ENTITY_TYPE.get(id) : null;
+	}
+
+	static Component speciesName(CompoundTag nbt) {
+		var type = nbt != null ? entityType(nbt.getString("EntityType")) : null;
 		return type != null ? type.getDescription() : Component.literal("???");
 	}
 
-	/** Resolve the owner-specific pet save directory.
-	 *  Returns null in multiplayer (client cannot access server saves); use
-	 *  RequestPetDataPacket / SyncPetDataPacket for multiplayer data sync. */
+	static Component displayName(Minecraft minecraft, CompoundTag nbt) {
+		Component custom = customName(minecraft, nbt);
+		return custom != null ? custom : speciesName(nbt);
+	}
+
+	/** 解析特定于主人的宠物存档目录。
+	 *  在多人游戏中返回 null（客户端无法访问服务端存档）；请使用
+	 *  RequestPetDataPacket / SyncPetDataPacket 进行多人游戏数据同步。 */
 	static Path getPetSaveDir(Minecraft mc) {
 		if (mc.player == null) return null;
 		if (mc.hasSingleplayerServer() && mc.getSingleplayerServer() != null) {
 			Path worldPath = mc.getSingleplayerServer().getWorldPath(LevelResource.ROOT);
 			return PetIOUtil.getOwnerDir(PetIOUtil.getModDir(worldPath), mc.player.getUUID());
 		}
-		// Multiplayer: client cannot read server saves. Data must arrive via
-		// SyncPetDataPacket (server -> client). Return null so callers skip disk I/O.
+		// 多人游戏：客户端无法读取服务端存档。数据必须通过
+		// SyncPetDataPacket（服务端 -> 客户端）送达。返回 null，让调用方跳过磁盘 I/O。
 		return null;
 	}
 
-	/** Full reload: populate cache and priorities from disk. Entity creation is deferred. */
+	/** 完整重载：从磁盘填充缓存和优先级。实体的创建被推迟。 */
 	static void loadAll(Minecraft mc, Map<UUID, CompoundTag> cache, Map<UUID, Integer> priorities) {
 		cache.clear();
 		priorities.clear();

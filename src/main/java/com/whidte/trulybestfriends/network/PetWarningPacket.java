@@ -3,27 +3,13 @@ package com.whidte.trulybestfriends.network;
 import com.whidte.trulybestfriends.trulybestfriends;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
-import com.whidte.trulybestfriends.network.TrulyNetwork;
 
 import java.util.UUID;
 
-/**
- * Server → client: tells the GUI to show a transient warning at the coordinate
- * display position for 3 seconds.  Used when summon/teleport/recall fails because the
- * pet is recalled, lost, or the summon queue is busy.
- */
-public class PetWarningPacket {
-    /** 0 = recalled, 1 = lost (summon), 2 = busy, 3 = lost (recall), 4 = no swap space */
-    private final int type;
-    private final UUID petUuid;
-
-    public PetWarningPacket(int type, UUID petUuid) {
-        this.type = type;
-        this.petUuid = petUuid;
-    }
-
+/** 服务端 → 客户端：在坐标显示位置处展示 3 秒的瞬时警告。 */
+public record PetWarningPacket(int warningType, UUID petUuid) {
     public static void encode(PetWarningPacket packet, FriendlyByteBuf buf) {
-        buf.writeVarInt(packet.type);
+        buf.writeVarInt(packet.warningType);
         buf.writeUUID(packet.petUuid);
     }
 
@@ -35,6 +21,6 @@ public class PetWarningPacket {
         TrulyNetwork.sendToClient(player, new PetWarningPacket(type, petUuid));
     }
 
-    public int getType() { return type; }
+    public int getType() { return warningType; }
     public UUID getPetUuid() { return petUuid; }
 }

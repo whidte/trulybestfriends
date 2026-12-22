@@ -26,9 +26,8 @@ dependencies {
     modImplementation "net.fabricmc:fabric-loader:${loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
 
-    // FTB Teams and L2Tabs are optional soft dependencies.
+    // FTB Teams is an optional soft dependency.
     modCompileOnly "dev.ftb.mods:ftb-teams-fabric:${ftb_teams_version}"
-    modCompileOnly files('libs/l2tabs-0.3.3.jar')
 }
 
 loom {
@@ -125,15 +124,123 @@ tasks.register('reviveProtectionSmokeTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('configDimensionSmokeTest')
+    dependsOn tasks.named('entityTypeListMatcherSmokeTest')
+    dependsOn tasks.named('petPresenceProbeSmokeTest')
+    dependsOn tasks.named('reviveCooldownSmokeTest')
     dependsOn tasks.named('ownerNbtResolverSmokeTest')
     dependsOn tasks.named('petPersistenceSmokeTest')
     dependsOn tasks.named('multipartRotationSmokeTest')
     dependsOn tasks.named('petGuiNbtSmokeTest')
     dependsOn tasks.named('petListFilterSmokeTest')
+    dependsOn tasks.named('petSortSmokeTest')
     dependsOn tasks.named('reviveProtectionSmokeTest')
+    dependsOn tasks.named('areaRecallMessageSmokeTest')
     dependsOn tasks.named('petIndexBlacklistTest')
+    dependsOn tasks.named('tbfOwnerTagTest')
     dependsOn tasks.named('petHealingSmokeTest')
     dependsOn tasks.named('petTeamDataTest')
+    dependsOn tasks.named('modCommandSuggestionSmokeTest')
+    dependsOn tasks.named('clearOnDeathCleanupSmokeTest')
+    dependsOn tasks.named('externalCompatContractSmokeTest')
+    dependsOn tasks.named('reviveCostResolverSmokeTest')
+    dependsOn tasks.named('enhancedPetAiSmokeTest')
+}
+
+tasks.register('configDimensionSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates dimension translation keys and fallback formatting.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ConfigDimensionTest'
+}
+
+tasks.register('entityTypeListMatcherSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates entity type exact and namespace:* wildcard matching.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.EntityTypeListMatcherSmokeTest'
+}
+
+tasks.register('petPresenceProbeSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates presence probe three-state logic and confirmation window.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.network.PetPresenceProbeSmokeTest'
+}
+
+tasks.register('reviveCooldownSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates revive cooldown calculations.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ReviveCooldownTest'
+}
+
+tasks.register('reviveCostResolverSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates revive cost rule validation, priority, free rules, and health scaling.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ReviveCostResolverSmokeTest'
+}
+
+tasks.register('enhancedPetAiSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates enhanced AI 5s hurt-owner memory and target priority selection.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.EnhancedPetAiSmokeTest'
+}
+
+tasks.register('modCommandSuggestionSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates /tbf open suggestion ordering and truncation rules.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.command.ModCommandSuggestionSmokeTest'
+}
+
+tasks.register('tbfOwnerTagTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates TBF own owner tag dual read and legacy string repair.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.TbfOwnerTagTest'
+}
+
+tasks.register('petSortSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates pet list sorting by priority, registration time, and health.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.tab.PetSortSmokeTest'
+}
+
+tasks.register('areaRecallMessageSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates area recall message formatting and clickable pet names.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.network.AreaRecallMessageSmokeTest'
+}
+
+tasks.register('clearOnDeathCleanupSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates clearOnDeath cleanup, living state guard, and client sync payloads.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ClearOnDeathCleanupSmokeTest'
+}
+
+tasks.register('externalCompatContractSmokeTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates external mod compatibility bytecode contracts and overload counts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.whidte.trulybestfriends.ExternalCompatContractSmokeTest'
 }
 
 tasks.register('ownerNbtResolverSmokeTest', JavaExec) {

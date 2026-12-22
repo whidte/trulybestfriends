@@ -1,29 +1,33 @@
 package com.whidte.trulybestfriends.network;
 
 import com.whidte.trulybestfriends.trulybestfriends;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import com.whidte.trulybestfriends.compat.PartEntityCompat;
-import com.whidte.trulybestfriends.network.PacketContext;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
 
-/** Client -> Server: recall all tracked pets within a given radius of the player. */
-public class AreaRecallPacket {
-    private final int range;
-
-    public AreaRecallPacket(int range) {
-        this.range = range;
-    }
-
+/** 客户端 -> 服务端：收回玩家给定半径内的所有已追踪宠物。 */
+public record AreaRecallPacket(int range) {
     public static void encode(AreaRecallPacket packet, FriendlyByteBuf buf) {
         buf.writeVarInt(packet.range);
     }
@@ -33,111 +37,254 @@ public class AreaRecallPacket {
     }
 
     public static void handle(AreaRecallPacket packet, PacketContext ctx) {
-        ctx.enqueueWork(() -> {
-            ServerPlayer player = ctx.getSender();
-            if (player == null) return;
+        PacketSupport.onServer(ctx, player -> {
             ServerLevel level = player.serverLevel();
             int range = net.minecraft.util.Mth.clamp(packet.range, 1, 16);
-            int recalled = 0;
+            List<RecalledPet> recalled = new ArrayList<>();
+            UUID ownerUuid = player.getUUID();
 
             Path ownerDir = PetIOUtil.getOwnerDir(player);
-            if (!Files.exists(ownerDir)) {
-                ctx.setPacketHandled(true);
-                return;
-            }
+            if (!Files.exists(ownerDir)) return;
 
-            File[] files = ownerDir.toFile().listFiles((f, n) -> PetIOUtil.isPetDataFileName(n));
-            if (files == null) {
-                ctx.setPacketHandled(true);
-                return;
-            }
+            trulybestfriends.flushPendingPetSaves(ownerUuid);
+            File[] files = PetIOUtil.listPetFiles(ownerDir);
+            if (files.length == 0) return;
+
+            Map<UUID, LivingEntity> eligibleOnline = new LinkedHashMap<>();
 
             for (File nbtFile : files) {
                 try {
-                    UUID petUuid = UUID.fromString(nbtFile.getName().replace(".nbt", ""));
+                    UUID petUuid = PetIOUtil.uuidFromPetFile(nbtFile);
 
-                    // Optimization: check if entity is loaded in the world FIRST,
-                    // before reading the NBT file. Loaded entities can be filtered
-                    // by their live state (health, distance) without disk I/O.
-                    // Only unloaded pets require reading the file for Pos/Dimension.
+                    // 优化：先检查实体是否已加载到世界中，
+                    // 再读取 NBT 文件。已加载的实体可以依据其
+                    // 实时状态（生命值、距离）过滤，无需磁盘 I/O。
+                    // 只有未加载的宠物才需要读取文件来获取 Pos/Dimension。
                     Entity entity = level.getEntity(petUuid);
-                    // Multipart sub-parts (e.g., dragon tail) are never tracked
-                    // directly — skip them to avoid discarding a part without
-                    // its parent, which would corrupt the multipart entity.
-                    if (PartEntityCompat.isPartEntity(entity)) continue;
+                    // 多部件子部件（例如末影龙的尾巴）从不被直接追踪
+                    // ——跳过它们，以免在没有父部件的情况下丢弃某个部件，
+                    // 从而破坏多部件实体。
+                    if (PartEntityCompat.isPartEntity(entity))
+                        continue;
                     if (entity instanceof LivingEntity living) {
-                        // Skip untracked entities (data already cleared, e.g. clearOnDeath)
+                        // 跳过未追踪的实体（数据已被清除，例如 clearOnDeath）
                         if (!trulybestfriends.isTrackedPet(petUuid)
-                                || !trulybestfriends.isOwnedBy(living, player.getUUID())) continue;
-                        // In world: use live state, skip dead pets
-                        if (living.getHealth() <= 0) continue;
-                        // In world: check range
+                                || !trulybestfriends.isOwnedBy(living, player.getUUID()))
+                            continue;
+                        // 已在世界中：使用实时状态，跳过已死亡的宠物
+                        if (living.getHealth() <= 0)
+                            continue;
+                        // 已在世界中：检查范围
                         if (living.distanceTo(player) <= range) {
-                            // Force dismount before discarding to avoid stale passenger refs
-                            living.ejectPassengers();
-                            living.stopRiding();
-                            if (RecallPetPacket.savePetToDisk(player.getUUID(), living, level)) {
-                                living.discard();
-                                recalled++;
-                            }
+                            eligibleOnline.put(petUuid, living);
                         }
                         continue;
                     }
 
-                    // Entity not in world: must read NBT to check state and position
+                    // 实体不在世界中：必须读取 NBT 以检查状态和位置
                     CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
 
-                    // Skip dead pets
-                    if (PetDeathState.isDeadSnapshot(nbt)) continue;
-                    // Skip already recalled pets
-                    if (nbt.getBoolean("Recalled")) continue;
+                    // 只收回自己的宠物：若快照里记有主人且不是本人，跳过。
+                    if (!ownedByPlayer(nbt, player.getUUID()))
+                        continue;
 
-                    // Entity not in world: check shoulder
+                    // 跳过已死亡的宠物
+                    if (PetDeathState.isDeadSnapshot(nbt))
+                        continue;
+                    // 跳过已收回的宠物或已收回为物品的傀儡
+                    if (nbt.getBoolean("Recalled") || false)
+                        continue;
+
+                    // 实体不在世界中：检查肩上
                     CompoundTag shoulderNbt = PetIOUtil.getShoulderEntity(player, petUuid);
                     if (shoulderNbt != null) {
-                        trulybestfriends.flushPendingPetSaves(player.getUUID());
-                        if (PetIOUtil.saveShoulderToDisk(player.getUUID(), shoulderNbt, level)) {
-                            PetIOUtil.clearShoulderSlot(player, petUuid);
-                            recalled++;
+                        if (!ownedByPlayer(shoulderNbt, player.getUUID())) continue;
+                        Component shoulderName = petNameFromNbt(shoulderNbt);
+                        if (PetIOUtil.recallShoulderPet(player, petUuid, shoulderNbt, level)) {
+                            recalled.add(new RecalledPet(petUuid, shoulderName));
                         }
                         continue;
                     }
 
-                    // Check NBT last known position
+                    // 检查 NBT 中记录的最后已知位置
                     if (nbt.contains("Dimension") && nbt.contains("Pos")) {
                         String dim = nbt.getString("Dimension");
-                        if (!dim.equals(level.dimension().location().toString())) continue;
+                        if (!dim.equals(level.dimension().location().toString()))
+                            continue;
 
                         var posList = nbt.getList("Pos", 6);
-                        if (posList.size() >= 3) {
-                            double dx = posList.getDouble(0) - player.getX();
-                            double dy = posList.getDouble(1) - player.getY();
-                            double dz = posList.getDouble(2) - player.getZ();
-                            if (Math.sqrt(dx * dx + dy * dy + dz * dz) <= range) {
-                                int chunkX = net.minecraft.util.Mth.floor(posList.getDouble(0)) >> 4;
-                                int chunkZ = net.minecraft.util.Mth.floor(posList.getDouble(2)) >> 4;
-                                nbt.putBoolean("Recalled", true);
-                                PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-                                if (trulybestfriends.queuePendingRemoval(
-                                        player.getUUID(), petUuid, level, chunkX, chunkZ)) {
-                                    recalled++;
-                                } else {
-                                    nbt.remove("Recalled");
-                                    PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
-                                }
+                        if (posList.size() >= 3
+                                && player.distanceToSqr(posList.getDouble(0), posList.getDouble(1),
+                                        posList.getDouble(2)) <= (double) range * range) {
+                            int chunkX = net.minecraft.util.Mth.floor(posList.getDouble(0)) >> 4;
+                            int chunkZ = net.minecraft.util.Mth.floor(posList.getDouble(2)) >> 4;
+                            Component petName = petNameFromNbt(nbt);
+                            if (RecallPetPacket.queueOfflineRecall(
+                                    player, petUuid, nbtFile, nbt, level, chunkX, chunkZ, false) == 0) {
+                                recalled.add(new RecalledPet(petUuid, petName));
                             }
                         }
                     }
                 } catch (Exception e) {
-                    trulybestfriends.LOGGER.error("AreaRecall: failed to process {}: {}", nbtFile.getName(), e.getMessage());
+                    trulybestfriends.LOGGER.error("AreaRecall: failed to process {}: {}", nbtFile.getName(),
+                            e.getMessage());
                 }
             }
 
-            if (recalled > 0) {
+            processOnlineAreaRecalls(player, level, ownerUuid, eligibleOnline, recalled);
+
+            if (!recalled.isEmpty()) {
+                Map<UUID, Boolean> indexUpdates = new HashMap<>();
+                for (RecalledPet pet : recalled) {
+                    indexUpdates.put(pet.uuid(), Boolean.TRUE);
+                }
+                trulybestfriends.updatePetRecalledStates(level, indexUpdates);
+                // 只发给宠物主人（按归属 UUID 找在线玩家）；收回者通常就是主人。
+                ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerUuid);
+                if (owner != null) {
+                    owner.sendSystemMessage(recallMessage(recalled));
+                    for (RecalledPet pet : recalled) {
+                        RequestPetDataPacket.syncStoredPetToPlayer(owner, pet.uuid());
+                    }
+                }
                 player.playNotifySound(net.minecraft.sounds.SoundEvents.ENDERMAN_TELEPORT,
                         net.minecraft.sounds.SoundSource.PLAYERS, 0.5f, 1.0f);
             }
         });
-        ctx.setPacketHandled(true);
+    }
+
+    private static void processOnlineAreaRecalls(ServerPlayer player, ServerLevel level, UUID ownerUuid,
+            Map<UUID, LivingEntity> eligibleOnline, List<RecalledPet> recalled) {
+        Set<UUID> handled = new HashSet<>();
+        for (LivingEntity candidate : eligibleOnline.values()) {
+            UUID candidateUuid = candidate.getUUID();
+            if (handled.contains(candidateUuid))
+                continue;
+
+            Entity root = candidate.getRootVehicle();
+            List<BoundRecallGroup.TreeNode> tree = root.isVehicle()
+                    ? BoundRecallGroup.collectRidingTree(root)
+                    : List.of();
+            boolean allEligible = tree.size() >= 2
+                    && tree.stream().allMatch(node -> eligibleOnline.containsKey(node.entity().getUUID()));
+
+            if (allEligible) {
+                UUID groupId = UUID.randomUUID();
+                List<LivingEntity> groupEntities = new ArrayList<>(tree.size());
+                List<Component> groupNames = new ArrayList<>(tree.size());
+                for (BoundRecallGroup.TreeNode node : tree) {
+                    UUID nodeUuid = node.entity().getUUID();
+                    handled.add(nodeUuid);
+                    LivingEntity living = eligibleOnline.get(nodeUuid);
+                    groupEntities.add(living);
+                    groupNames.add(living.getDisplayName());
+                }
+                // 先统一解绑骑乘关系再捕获快照，避免 Passengers 重复序列化
+                for (LivingEntity living : groupEntities) {
+                    living.stopRiding();
+                    living.ejectPassengers();
+                }
+                int savedCount = 0;
+                for (int i = 0; i < tree.size(); i++) {
+                    BoundRecallGroup.TreeNode node = tree.get(i);
+                    LivingEntity living = groupEntities.get(i);
+                                        if (RecallPetPacket.saveBoundPetToDisk(
+                            ownerUuid, living, level, groupId, node.parentUuid(), node.seatIndex())) {
+                        living.discard();
+                        recalled.add(new RecalledPet(living.getUUID(), groupNames.get(i)));
+                        savedCount++;
+                    }
+                }
+                if (savedCount > 0 && savedCount < 2) {
+                    BoundRecallGroup.unbindGroupById(player, groupId);
+                }
+                continue;
+            }
+
+            handled.add(candidateUuid);
+            // 丢弃前强制下骑，以避免残留的乘客引用
+            candidate.ejectPassengers();
+            candidate.stopRiding();
+                        Component petName = candidate.getDisplayName();
+            if (RecallPetPacket.savePetToDisk(ownerUuid, candidate, level, true, false)) {
+                candidate.discard();
+                recalled.add(new RecalledPet(candidateUuid, petName));
+            }
+        }
+    }
+
+    /** 本次被收回的一只宠物：显示名 + UUID（UUID 用于生成点击命令）。 */
+    public record RecalledPet(UUID uuid, Component name) {
+    }
+
+    /** 合并成「<名>、<名>… 已被收回」的单条系统消息；每个名字都可左键点击。 */
+    public static Component recallMessage(List<RecalledPet> recalled) {
+        var merged = Component.empty();
+        for (int i = 0; i < recalled.size(); i++) {
+            if (i > 0)
+                merged.append(Component.literal("、"));
+            merged.append(clickableName(recalled.get(i)));
+        }
+        merged.append(Component.literal(" 已被收回"));
+        return merged;
+    }
+
+    /**
+     * 给宠物名挂上「点击打开标签页并选中它」的行为。
+     *
+     * <p>
+     * 用 {@code RUN_COMMAND} 而不是别的点击动作，是因为点击事件只能执行命令，
+     * 而打开界面只能由客户端完成——所以命令在服务端校验归属后，再回发
+     * {@link OpenPetScreenPacket} 让客户端开界面。
+     * </p>
+     *
+     * <p>
+     * 外面包一层 {@code Component.empty().append(...)} 是为了拿到可变的组件，
+     * 同时也避免改动实体显示名本身的样式（自定义名可能自带颜色）。
+     * </p>
+     *
+     * <p>
+     * <b>这里刻意不加 {@code HoverEvent} 悬浮提示</b>：{@code HoverEvent} 的静态初始化
+     * 会触碰 {@code BuiltInRegistries}，导致本类无法再被裸 JVM 的冒烟测试覆盖
+     * （见 {@code AreaRecallMessageSmokeTest}）。所以改用绿色 + 下划线这种
+     * Minecraft 里约定俗成的「可点击」外观来表达可点性——与
+     * {@code /tbf clear confirm} 的呈现方式一致。
+     * </p>
+     */
+    private static Component clickableName(RecalledPet pet) {
+        return Component.empty().append(pet.name()).withStyle(style -> style
+                .withColor(ChatFormatting.GREEN)
+                .withUnderlined(true)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, openCommand(pet.uuid()))));
+    }
+
+    /** 「点击打开标签页」所执行的命令。 */
+    static String openCommand(UUID petUuid) {
+        return "/tbf open " + petUuid;
+    }
+
+    /**
+     * 校验一份存储快照是否属于该玩家：只有快照<b>明确记录了主人</b>且不是本人时才拒绝。
+     * 若快照无法解析出主人（例如模组把归属写在未配置的字段里），则退回「文件在谁的
+     * 目录下就归谁」的既有约定，返回 true 以免误伤合法宠物。
+     */
+    private static boolean ownedByPlayer(CompoundTag nbt, UUID playerUuid) {
+        UUID recorded = trulybestfriends.getSnapshotOwnerUUID(nbt);
+        return recorded == null || recorded.equals(playerUuid);
+    }
+
+    /** 从快照 NBT 解析服务端显示名：优先 CustomName，否则退回实体类型描述。 */
+    private static Component petNameFromNbt(CompoundTag nbt) {
+        if (nbt.contains("CustomName")) {
+            try {
+                Component custom = Component.Serializer.fromJson(nbt.getString("CustomName"));
+                if (custom != null)
+                    return custom;
+            } catch (Exception ignored) {
+            }
+        }
+        ResourceLocation id = ResourceLocation.tryParse(nbt.getString("EntityType"));
+        var type = id != null ? BuiltInRegistries.ENTITY_TYPE.get(id) : null;
+        return type != null ? type.getDescription() : Component.literal("???");
     }
 }
