@@ -1,0 +1,249 @@
+name: Build and Release (CurseForge & GitHub)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "发布类型 (CurseForge / GitHub Pre-release)"
+        type: choice
+        required: true
+        default: release
+        options:
+          - release
+          - beta
+          - alpha
+      targets:
+        description: "构建与发布目标分支"
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - 1.21.1
+          - master
+      changelog:
+        description: "自定义更新日志（留空则自动使用最新 commit 说明）"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "仅构建与测试，不上传 CurseForge 或 GitHub Release"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build-neoforge-1-21-1:
+    name: Build NeoForge 1.21.1
+    if: inputs.targets == 'both' || inputs.targets == '1.21.1'
+    runs-on: ubuntu-latest
+    outputs:
+      mod_version: ${{ steps.meta.outputs.mod_version }}
+      commit_message: ${{ steps.meta.outputs.commit_message }}
+    steps:
+      - name: Checkout 1.21.1
+        uses: actions/checkout@v4
+        with:
+          ref: 1.21.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build & Test (NeoForge 1.21.1)
+        run: |
+          chmod +x gradlew
+          ./gradlew build -PskipOptionalRuntime --no-daemon
+
+      - name: Collect metadata & artifact
+        id: meta
+        run: |
+          MOD_VERSION="$(grep '^mod_version=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '\r')"
+          JAR_PATH="build/libs/trulybestfriends-${MOD_VERSION}-1.21.1.jar"
+          if [ ! -f "$JAR_PATH" ]; then
+            echo "Expected jar not found: $JAR_PATH" >&2
+            ls -la build/libs >&2 || true
+            exit 1
+          fi
+          mkdir -p dist-neoforge
+          cp "$JAR_PATH" dist-neoforge/
+          echo "mod_version=${MOD_VERSION}" >> "$GITHUB_OUTPUT"
+          {
+            echo "commit_message<<EOF_COMMIT_MSG_1211"
+            git log -1 --pretty=%B
+            echo "EOF_COMMIT_MSG_1211"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload NeoForge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neoforge-1.21.1
+          path: dist-neoforge/*.jar
+          if-no-files-found: error
+
+  build-forge-1-20-1:
+    name: Build Forge 1.20.1
+    if: inputs.targets == 'both' || inputs.targets == 'master'
+    runs-on: ubuntu-latest
+    outputs:
+      mod_version: ${{ steps.meta.outputs.mod_version }}
+      commit_message: ${{ steps.meta.outputs.commit_message }}
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build & Test (Forge 1.20.1)
+        run: |
+          chmod +x gradlew
+          sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
+          ./gradlew build --no-daemon
+
+      - name: Collect metadata & artifact
+        id: meta
+        run: |
+          MOD_VERSION="$(grep '^mod_version=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '\r')"
+          JAR_PATH="build/libs/trulybestfriends-${MOD_VERSION}.jar"
+          if [ ! -f "$JAR_PATH" ]; then
+            echo "Expected jar not found: $JAR_PATH" >&2
+            ls -la build/libs >&2 || true
+            exit 1
+          fi
+          mkdir -p dist-forge
+          cp "$JAR_PATH" dist-forge/
+          echo "mod_version=${MOD_VERSION}" >> "$GITHUB_OUTPUT"
+          {
+            echo "commit_message<<EOF_COMMIT_MSG_1201"
+            git log -1 --pretty=%B
+            echo "EOF_COMMIT_MSG_1201"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Forge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-1.20.1
+          path: dist-forge/*.jar
+          if-no-files-found: error
+
+  publish:
+    name: Publish to CurseForge & GitHub Release
+    needs: [build-neoforge-1-21-1, build-forge-1-20-1]
+    if: >-
+      !inputs.dry_run &&
+      always() && !cancelled() &&
+      (needs.build-neoforge-1-21-1.result == 'success' || needs.build-neoforge-1-21-1.result == 'skipped') &&
+      (needs.build-forge-1-20-1.result == 'success' || needs.build-forge-1-20-1.result == 'skipped') &&
+      (needs.build-neoforge-1-21-1.result == 'success' || needs.build-forge-1-20-1.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check CurseForge token
+        env:
+          CF_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: |
+          if [ -z "$CF_TOKEN" ]; then
+            echo "::error::Missing CURSEFORGE_TOKEN repository secret. Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Download NeoForge artifact
+        if: needs.build-neoforge-1-21-1.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: neoforge-1.21.1
+          path: dist/neoforge
+
+      - name: Download Forge artifact
+        if: needs.build-forge-1-20-1.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: forge-1.20.1
+          path: dist/forge
+
+      - name: Prepare version, changelog & release assets
+        id: meta
+        env:
+          VER_1211: ${{ needs.build-neoforge-1-21-1.outputs.mod_version }}
+          VER_1201: ${{ needs.build-forge-1-20-1.outputs.mod_version }}
+          MSG_1211: ${{ needs.build-neoforge-1-21-1.outputs.commit_message }}
+          MSG_1201: ${{ needs.build-forge-1-20-1.outputs.commit_message }}
+          CUSTOM_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          if [ -n "$VER_1211" ] && [ -n "$VER_1201" ] && [ "$VER_1211" != "$VER_1201" ]; then
+            echo "::error::Version mismatch between 1.21.1 ($VER_1211) and master ($VER_1201)"
+            exit 1
+          fi
+          VERSION="${VER_1211:-$VER_1201}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$CUSTOM_CHANGELOG" ]; then
+            printf '%s\n' "$CUSTOM_CHANGELOG" > changelog.txt
+          elif [ -n "$MSG_1211" ]; then
+            printf '%s\n' "$MSG_1211" > changelog.txt
+          else
+            printf '%s\n' "$MSG_1201" > changelog.txt
+          fi
+
+          mkdir -p dist/release
+          if [ -d dist/neoforge ]; then cp dist/neoforge/*.jar dist/release/; fi
+          if [ -d dist/forge ]; then cp dist/forge/*.jar dist/release/; fi
+          ls -la dist/release
+
+      - name: Publish NeoForge 1.21.1 to CurseForge
+        if: needs.build-neoforge-1-21-1.result == 'success'
+        uses: Kir-Antipov/mc-publish@v3
+        with:
+          curseforge-id: 1587653
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: dist/neoforge/*.jar
+          name: "Truly Best Friends Forever v${{ steps.meta.outputs.version }} (NeoForge 1.21.1)"
+          version: "${{ steps.meta.outputs.version }}-neoforge-1.21.1"
+          version-type: ${{ inputs.release_type }}
+          loaders: neoforge
+          game-versions: "1.21.1"
+          java: "21"
+          changelog-file: changelog.txt
+          fail-mode: fail
+
+      - name: Publish Forge 1.20.1 to CurseForge
+        if: needs.build-forge-1-20-1.result == 'success'
+        uses: Kir-Antipov/mc-publish@v3
+        with:
+          curseforge-id: 1587653
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          files: dist/forge/*.jar
+          name: "Truly Best Friends Forever v${{ steps.meta.outputs.version }} (Forge 1.20.1)"
+          version: "${{ steps.meta.outputs.version }}-forge-1.20.1"
+          version-type: ${{ inputs.release_type }}
+          loaders: forge
+          game-versions: "1.20.1"
+          java: "17"
+          changelog-file: changelog.txt
+          fail-mode: fail
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: "v${{ steps.meta.outputs.version }}"
+          name: "v${{ steps.meta.outputs.version }}"
+          body_path: changelog.txt
+          prerelease: ${{ inputs.release_type != 'release' }}
+          files: dist/release/*.jar
