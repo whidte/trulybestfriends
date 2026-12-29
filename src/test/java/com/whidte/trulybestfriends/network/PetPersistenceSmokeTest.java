@@ -81,6 +81,11 @@ public final class PetPersistenceSmokeTest {
         } finally {
             Files.deleteIfExists(target.toPath());
             Files.deleteIfExists(legacy.toPath());
+            try (var stream = Files.list(directory)) {
+                for (Path entry : stream.toList()) {
+                    Files.deleteIfExists(entry);
+                }
+            }
             Files.deleteIfExists(directory);
         }
     }

@@ -1,6 +1,9 @@
 package com.whidte.trulybestfriends;
 
 import com.mojang.logging.LogUtils;
+import com.whidte.trulybestfriends.api.PetRegisteredEvent;
+import com.whidte.trulybestfriends.api.PetRestoredEvent;
+import com.whidte.trulybestfriends.api.PetStoredDeathEvent;
 import com.whidte.trulybestfriends.client.ClientPacketHandlers;
 import com.whidte.trulybestfriends.compat.FtbTeamsCompat;
 import com.whidte.trulybestfriends.compat.MaidSpellCompat;
@@ -442,6 +445,14 @@ public class trulybestfriends {
                 savePetData(ownerUUID, entity, level);
             }
             ModularGolemsCompat.onGolemJoinedLevel(entity, ownerUUID, level);
+            if (entity instanceof LivingEntity living) {
+                try {
+                    MinecraftForge.EVENT_BUS.post(new PetRestoredEvent(
+                            level, ownerUUID, entityUUID, living, PetRestoredEvent.RestoreReason.CHUNK_LOAD));
+                } catch (RuntimeException ex) {
+                    LOGGER.error("PetRestoredEvent listener failed for {}: {}", entityUUID, ex.getMessage(), ex);
+                }
+            }
         }
     }
 
@@ -720,7 +731,20 @@ public class trulybestfriends {
         removePendingRemovals(ownerUUID, petUuid);
         updatePetRecalledState(level, petUuid, false);
         sendStoredDeathMessage(entity, ownerUUID, level, directDeathSource);
+        postStoredDeathEvent(entity, ownerUUID, level, directDeathSource);
         return true;
+    }
+
+    private static void postStoredDeathEvent(LivingEntity entity, UUID ownerUUID, ServerLevel level,
+                                             DamageSource directDeathSource) {
+        try {
+            ServerPlayer owner = level.getServer().getPlayerList().getPlayer(ownerUUID);
+            MinecraftForge.EVENT_BUS.post(new PetStoredDeathEvent(entity.getUUID(), entity, ownerUUID, owner,
+                    level, entity.position(), directDeathSource));
+        } catch (RuntimeException exception) {
+            LOGGER.error("Stored-death listener failed for {}: {}",
+                    entity.getUUID(), exception.getMessage(), exception);
+        }
     }
 
     private static void sendStoredDeathMessage(LivingEntity entity, UUID ownerUUID, ServerLevel level,
@@ -849,12 +873,13 @@ public class trulybestfriends {
      * 重新捕获。</p>
      */
     private record PetStateSignature(long x, long y, long z, float yRot, float health,
-                                     float maxHealth, int nameHash, boolean sitting, boolean noAi) {
+                                     float maxHealth, float absorption, int nameHash, boolean sitting, boolean noAi) {
         static PetStateSignature of(Entity entity) {
             float health = entity instanceof LivingEntity living ? living.getHealth() : 0.0F;
             float maxHealth = entity instanceof LivingEntity living
                     ? (float) living.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH)
                     : 0.0F;
+            float absorption = entity instanceof LivingEntity living ? living.getAbsorptionAmount() : 0.0F;
             boolean sitting = entity instanceof net.minecraft.world.entity.TamableAnimal tamable
                     && tamable.isOrderedToSit();
             boolean noAi = entity instanceof net.minecraft.world.entity.Mob mob && mob.isNoAi();
@@ -867,6 +892,7 @@ public class trulybestfriends {
                     entity.getYRot(),
                     health,
                     maxHealth,
+                    absorption,
                     nameHash,
                     sitting,
                     noAi);
@@ -922,9 +948,28 @@ public class trulybestfriends {
                 }
             }
 
+            boolean firstTime = !nbtFile.exists() && !ownerChanged;
             PetIOUtil.writePetSnapshotPreservingRecall(nbtFile, pending.nbt());
             // 归属就记在快照所在的目录名里，落盘成功后立刻同步内存兜底映射。
             PetSnapshotOwners.put(pending.petUUID(), pending.ownerUUID());
+            if (firstTime) {
+                net.minecraft.server.MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+                if (server != null) {
+                    ServerLevel level = PetIOUtil.getLevel(server, pending.nbt().getString("Dimension"));
+                    if (level == null) level = server.overworld();
+                    if (level != null) {
+                        Entity live = PetIOUtil.findEntity(server, pending.petUUID(), e -> e instanceof LivingEntity);
+                        LivingEntity living = live instanceof LivingEntity l ? l : null;
+                        try {
+                            MinecraftForge.EVENT_BUS.post(new PetRegisteredEvent(
+                                    level, pending.ownerUUID(), pending.petUUID(), living, pending.nbt().copy(), true));
+                        } catch (RuntimeException ex) {
+                            LOGGER.error("PetRegisteredEvent listener failed for {}: {}",
+                                    pending.petUUID(), ex.getMessage(), ex);
+                        }
+                    }
+                }
+            }
             if (ownerChanged) {
                 boolean recalled = NbtFileIO.readCompressed(nbtFile).getBoolean("Recalled");
                 String resolvedName = pending.ownerName() != null
@@ -1236,7 +1281,7 @@ public class trulybestfriends {
                 if (ownerUUID.equals(pending.ownerUUID)) petUUIDs.add(pending.petUUID);
             }
             for (ServerLevel level : player.getServer().getAllLevels()) {
-                for (Entity entity : level.getEntities().getAll()) {
+                for (Entity entity : snapshotLoadedEntities(level)) {
                     if (trackedPetUUIDs.contains(entity.getUUID()) && isOwnedBy(entity, ownerUUID)) {
                         petUUIDs.add(entity.getUUID());
                     }
@@ -1840,9 +1885,22 @@ public class trulybestfriends {
         }
     }
 
+    private static List<Entity> snapshotLoadedEntities(ServerLevel level) {
+        List<Entity> snapshot = new ArrayList<>();
+        try {
+            for (Entity entity : level.getEntities().getAll()) {
+                if (entity != null) snapshot.add(entity);
+            }
+        } catch (ArrayIndexOutOfBoundsException | java.util.ConcurrentModificationException e) {
+            LOGGER.warn("Entity lookup mutated concurrently in {}: {}",
+                    level.dimension().location(), e.toString());
+        }
+        return snapshot;
+    }
+
     private void syncAllPets(MinecraftServer server) {
         for (ServerLevel level : server.getAllLevels()) {
-            for (Entity entity : level.getEntities().getAll()) {
+            for (Entity entity : snapshotLoadedEntities(level)) {
                 if (!(entity instanceof LivingEntity living) || !isAliveForSync(living)) continue;
                 syncOwnedEntity(living, level);
             }

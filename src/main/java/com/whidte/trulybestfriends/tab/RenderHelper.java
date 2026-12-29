@@ -3,6 +3,9 @@ package com.whidte.trulybestfriends.tab;
 import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.whidte.trulybestfriends.compat.PlayerInventoryScanner;
+import com.whidte.trulybestfriends.network.RevivePetPacket;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -11,14 +14,21 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.registries.ForgeRegistries;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+
+import javax.annotation.Nullable;
+import java.util.List;
 
 import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_X;
 import static com.whidte.trulybestfriends.tab.TrulyConstants.DEFAULT_ROT_Y;
@@ -349,6 +359,84 @@ final class RenderHelper {
 		}
 		int scrollOffset = scrollingOffset(textWidth - maxWidth + 12);
 		drawString(g, font, text, x - scrollOffset, y, color);
+	}
+
+	static final int COST_SLOT_SIZE = 18;
+
+	record ReviveCostStatus(int owned, boolean enough) {}
+
+	private static Player cachedCostPlayer;
+	private static Item cachedCostItem;
+	private static int cachedCostRequired;
+	private static boolean cachedCostServerHas;
+	private static boolean cachedCostCreative;
+	private static int cachedCostInvChanges = -1;
+	private static int cachedCostCheckSecond = -1;
+	private static ReviveCostStatus cachedCostStatus = new ReviveCostStatus(0, false);
+
+	static ReviveCostStatus checkReviveCostStatus(@Nullable Player player, @Nullable CompoundTag nbt,
+			Item item, int requiredCount) {
+		if (requiredCount <= 0) {
+			return new ReviveCostStatus(0, true);
+		}
+		boolean creative = player != null && player.isCreative();
+		boolean serverHas = nbt != null && nbt.getBoolean(RevivePetPacket.HAS_REVIVE_ITEMS_TAG);
+		int invChanges = player != null ? player.getInventory().getTimesChanged() : -1;
+		int checkSecond = player != null ? player.tickCount / 20 : -1;
+		if (cachedCostPlayer == player
+				&& cachedCostItem == item
+				&& cachedCostRequired == requiredCount
+				&& cachedCostServerHas == serverHas
+				&& cachedCostCreative == creative
+				&& cachedCostInvChanges == invChanges
+				&& cachedCostCheckSecond == checkSecond) {
+			return cachedCostStatus;
+		}
+		int owned = player != null
+				? PlayerInventoryScanner.countMatchingItems(player, stack -> stack.is(item), requiredCount)
+				: 0;
+		boolean enough = creative || owned >= requiredCount || serverHas;
+		int displayOwned = (owned < requiredCount && serverHas) ? requiredCount : owned;
+		ReviveCostStatus result = new ReviveCostStatus(displayOwned, enough);
+		cachedCostPlayer = player;
+		cachedCostItem = item;
+		cachedCostRequired = requiredCount;
+		cachedCostServerHas = serverHas;
+		cachedCostCreative = creative;
+		cachedCostInvChanges = invChanges;
+		cachedCostCheckSecond = checkSecond;
+		cachedCostStatus = result;
+		return result;
+	}
+
+	static void drawOutlineRect(GuiGraphics g, int x, int y, int w, int h, int color) {
+		g.fill(x, y, x + w, y + 1, color);
+		g.fill(x, y + h - 1, x + w, y + h, color);
+		g.fill(x, y, x + 1, y + h, color);
+		g.fill(x + w - 1, y, x + w, y + h, color);
+	}
+
+	static void renderCostSlot(GuiGraphics g, Font font, ItemStack icon, int requiredCount,
+			int sx, int sy, boolean enough) {
+		g.blit(TrulyConstants.SQUAD_SLOT, sx, sy, 0, 0, COST_SLOT_SIZE, COST_SLOT_SIZE, 18, 18);
+		if (!enough) {
+			g.fill(sx + 1, sy + 1, sx + COST_SLOT_SIZE - 1, sy + COST_SLOT_SIZE - 1, 0x55CC2222);
+			drawOutlineRect(g, sx, sy, COST_SLOT_SIZE, COST_SLOT_SIZE, 0xFFAA2222);
+		}
+		g.renderItem(icon, sx + 1, sy + 1);
+		String cntStr = String.valueOf(requiredCount);
+		g.pose().pushPose();
+		g.pose().translate(sx + 17 - font.width(cntStr) * 0.75f, sy + 10, 200);
+		g.pose().scale(0.75f, 0.75f, 1.0f);
+		g.drawString(font, cntStr, 0, 0, enough ? 0xFFFFFF : 0xFF5555, true);
+		g.pose().popPose();
+	}
+
+	static List<Component> buildCostSlotTooltip(ItemStack icon, int owned, int requiredCount, boolean enough) {
+		return List.of(
+				icon.getHoverName(),
+				Component.literal(owned + " / " + requiredCount)
+						.withStyle(enough ? ChatFormatting.GREEN : ChatFormatting.RED));
 	}
 
 	static int scrollingOffset(int overflow) {

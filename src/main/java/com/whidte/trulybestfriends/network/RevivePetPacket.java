@@ -46,63 +46,75 @@ public record RevivePetPacket(UUID petUuid) {
     }
 
     public static void handle(RevivePetPacket packet, Supplier<NetworkEvent.Context> ctx) {
-        PacketSupport.onServer(ctx, player -> {
-            ServerLevel level = player.serverLevel();
-            trulybestfriends.flushPendingPetSaves(player.getUUID());
+        PacketSupport.onServer(ctx, player -> revivePet(player, packet.petUuid, false));
+    }
 
-            File nbtFile = PetIOUtil.getOwnerDir(player).resolve(packet.petUuid + ".nbt").toFile();
-            if (!nbtFile.exists()) return;
+    public static boolean revivePet(ServerPlayer player, UUID petUuid, boolean free) {
+        ServerLevel level = player.serverLevel();
+        trulybestfriends.flushPendingPetSaves(player.getUUID());
 
-            try {
-                CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
-                if (!PetDeathState.isDeadSnapshot(nbt)) return;
+        File nbtFile = PetIOUtil.getOwnerDir(player).resolve(petUuid + ".nbt").toFile();
+        if (!nbtFile.exists()) return false;
 
-                if (Config.isNoReviveEntity(nbt.getString("EntityType"))) {
-                    player.sendSystemMessage(net.minecraft.network.chat.Component
-                            .translatable("trulybestfriends.revive.not_revivable")
-                            .withStyle(net.minecraft.ChatFormatting.RED));
-                    return;
-                }
+        try {
+            CompoundTag nbt = NbtFileIO.readCompressed(nbtFile);
+            if (!PetDeathState.isDeadSnapshot(nbt)) return false;
 
-                long now = System.currentTimeMillis();
-                long reviveCooldownMs = Config.reviveCooldownSeconds * 1000L;
-                Long deathTime = trulybestfriends.getPetDeathTime(packet.petUuid);
-                if (reviveCooldownMs > 0 && deathTime != null && now - deathTime < reviveCooldownMs) {
-                    return;
-                }
-
-                ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
-                if (!player.isCreative() && !hasItems(player, cost)) return;
-                CompoundTag deadSnapshot = nbt.copy();
-
-                nbt.putString("Dimension", level.dimension().location().toString());
-                writeSafePosNearPlayer(nbt, player, level);
-
-                ModularGolemsCompat.syncSnapshotHealth(nbt, 1.0f);
-                nbt.remove("Recalled");
-                nbt.remove(ModularGolemsCompat.ITEM_FORM_TAG);
-                nbt.remove(ModularGolemsCompat.RECYCLE_REVIVABLE_TAG);
-                PetDeathState.clear(nbt);
-                nbt.remove("DeathTime");
-                nbt.remove("HurtTime");
-                nbt.putBoolean("NoAI", false);
-                applyTotemEffects(nbt);
-
-                PetIOUtil.writePetState(nbtFile, nbt, level, packet.petUuid);
-                if (!TeleportPetToPlayerPacket.summonFromDisk(nbt, packet.petUuid, player, level,
-                        PetIOUtil.ownerHintFor(nbtFile, player))) {
-                    PetIOUtil.tryWritePetState(nbtFile, deadSnapshot, level, packet.petUuid, "roll back revive");
-                    return;
-                }
-                discardLoadedCopiesOutside(player.server, packet.petUuid, level);
-                if (!player.isCreative()) consumeItems(player, cost);
-                trulybestfriends.clearPetDeathTime(packet.petUuid);
-                ModularGolemsCompat.invalidateCache(packet.petUuid);
-                completeRevive(level, packet.petUuid);
-            } catch (IOException e) {
-                trulybestfriends.LOGGER.error("Failed to revive pet: {}", e.getMessage());
+            if (Config.isNoReviveEntity(nbt.getString("EntityType"))) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component
+                        .translatable("trulybestfriends.revive.not_revivable")
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+                return false;
             }
-        });
+
+            if (!free && PetDeathState.isReviveLocked(nbt)) {
+                player.sendSystemMessage(net.minecraft.network.chat.Component
+                        .translatable("trulybestfriends.revive.locked")
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+                return false;
+            }
+
+            long now = System.currentTimeMillis();
+            long reviveCooldownMs = Config.reviveCooldownSeconds * 1000L;
+            Long deathTime = trulybestfriends.getPetDeathTime(petUuid);
+            if (!free && reviveCooldownMs > 0 && deathTime != null && now - deathTime < reviveCooldownMs) {
+                return false;
+            }
+
+            ReviveCostResolver.ReviveCost cost = Config.resolveReviveCost(nbt);
+            if (!free && !player.isCreative() && !hasItems(player, cost)) return false;
+            CompoundTag deadSnapshot = nbt.copy();
+
+            nbt.putString("Dimension", level.dimension().location().toString());
+            writeSafePosNearPlayer(nbt, player, level);
+
+            ModularGolemsCompat.syncSnapshotHealth(nbt, 1.0f);
+            nbt.remove("Recalled");
+            nbt.remove(ModularGolemsCompat.ITEM_FORM_TAG);
+            nbt.remove(ModularGolemsCompat.RECYCLE_REVIVABLE_TAG);
+            PetDeathState.clear(nbt);
+            PetDeathState.setReviveLocked(nbt, false);
+            nbt.remove("DeathTime");
+            nbt.remove("HurtTime");
+            nbt.putBoolean("NoAI", false);
+            applyTotemEffects(nbt);
+
+            PetIOUtil.writePetState(nbtFile, nbt, level, petUuid);
+            if (!TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level,
+                    PetIOUtil.ownerHintFor(nbtFile, player))) {
+                PetIOUtil.tryWritePetState(nbtFile, deadSnapshot, level, petUuid, "roll back revive");
+                return false;
+            }
+            discardLoadedCopiesOutside(player.server, petUuid, level);
+            if (!free && !player.isCreative()) consumeItems(player, cost);
+            trulybestfriends.clearPetDeathTime(petUuid);
+            ModularGolemsCompat.invalidateCache(petUuid);
+            completeRevive(level, petUuid);
+            return true;
+        } catch (IOException e) {
+            trulybestfriends.LOGGER.error("Failed to revive pet: {}", e.getMessage());
+            return false;
+        }
     }
 
     /** 计算玩家附近的安全位置，并将其写入宠物的 NBT Pos 列表。 */
@@ -149,6 +161,13 @@ public record RevivePetPacket(UUID petUuid) {
             }
             ReviveProtection.grant(living, REVIVE_INVULNERABILITY_TICKS);
             level.broadcastEntityEvent(living, TOTEM_ACTIVATION_EVENT);
+            UUID ownerUuid = trulybestfriends.getCompatOwnerUUID(living);
+            if (ownerUuid != null) {
+                net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+                        new com.whidte.trulybestfriends.api.PetRestoredEvent(
+                                level, ownerUuid, petUuid, living,
+                                com.whidte.trulybestfriends.api.PetRestoredEvent.RestoreReason.REVIVE));
+            }
         } else {
             trulybestfriends.LOGGER.warn("Revived pet {} was not available for post-revive protection", petUuid);
         }

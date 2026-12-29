@@ -192,6 +192,12 @@ public record RequestPetDataPacket(int mode, UUID petUuid) {
         PetHealingManager.decorateClientNbt(
                 player.server, player.getUUID(), petUuid, storedNbt, replyNbt, loaded);
         replyNbt.putBoolean("Rideable", rideable);
+        try {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+                    new com.whidte.trulybestfriends.api.PetClientNbtBuildEvent(player, petUuid, storedNbt, replyNbt));
+        } catch (RuntimeException ex) {
+            trulybestfriends.LOGGER.error("PetClientNbtBuildEvent listener failed for {}: {}", petUuid, ex.getMessage(), ex);
+        }
     }
 
     public static void syncStoredPetToPlayer(ServerPlayer player, UUID petUuid) {
@@ -271,6 +277,8 @@ public record RequestPetDataPacket(int mode, UUID petUuid) {
         if (entity instanceof LivingEntity living) {
             nbt.putFloat("Health", living.getHealth());
             nbt.putFloat("MaxHealth", (float) living.getAttributeValue(Attributes.MAX_HEALTH));
+            float absorption = living.getAbsorptionAmount();
+            nbt.putFloat("AbsorptionAmount", Float.isFinite(absorption) && absorption > 0.0F ? absorption : 0.0F);
             nbt.put("Attributes", living.getAttributes().save());
             PetEntitySnapshot.writeAttributeSnapshot(living, nbt);
         }

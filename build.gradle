@@ -212,6 +212,8 @@ tasks.named('jar', Jar).configure {
 publishing {
     publications {
         register('mavenJava', MavenPublication) {
+            artifactId = 'trulybestfriends'
+            version = "${mod_version}-${minecraft_version}"
             artifact jar
         }
     }

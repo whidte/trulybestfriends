@@ -52,7 +52,7 @@ public final class SummonWheelScreen extends Screen {
     private static final float UNSELECTED_PET_BRIGHTNESS = 0.60F;
     private static final int RADIAL_BACKGROUND_TEXTURE_SIZE = 128;
     private static final int IMPERIAL_ORDER_SIZE = 50;
-    private static final int CENTER_BOTTLE_SIZE = 16;
+    private static final int BOTTLE_ICON_SIZE = 16;
     private static final int SLOT_SIZE = 40;
     private static final int DEAD_ZONE_RADIUS = 18;
     /**
@@ -228,8 +228,8 @@ public final class SummonWheelScreen extends Screen {
                 RenderSystem.setShaderColor(brightness, brightness, brightness, 1.0F);
                 try {
                     withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
-                            slotX + (SLOT_SIZE - 24) / 2, slotY + (SLOT_SIZE - 24) / 2,
-                            0, 0, 24, 24, 24, 24));
+                            slotX + (SLOT_SIZE - BOTTLE_ICON_SIZE) / 2, slotY + (SLOT_SIZE - BOTTLE_ICON_SIZE) / 2,
+                            0, 0, BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE));
                 } finally {
                     RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
                 }
@@ -271,9 +271,9 @@ public final class SummonWheelScreen extends Screen {
             if (selectedDirection >= 0) {
                 if (isAreaRecallSelected()) {
                     withBlend(() -> graphics.blit(ABSORPTION_BOTTLE_ICON,
-                            centerX - CENTER_BOTTLE_SIZE / 2, centerY - CENTER_BOTTLE_SIZE / 2 - 10,
-                            0, 0, CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE,
-                            CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE));
+                            centerX - BOTTLE_ICON_SIZE / 2, centerY - BOTTLE_ICON_SIZE / 2 - 10,
+                            0, 0, BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE,
+                            BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE));
                     renderAreaRecallCenterLabel(graphics, centerX, centerY);
                     renderHalfSizeCentered(graphics,
                             Component.translatable("trulybestfriends.wheel.release_area_recall"),
@@ -295,9 +295,9 @@ public final class SummonWheelScreen extends Screen {
             } else {
                 boolean bottleHovered = isOverBottle(mouseX, mouseY);
                 graphics.blit(bottleHovered ? RELEASE_BOTTLE_ICON : WORLD_IN_A_BOTTLE_ICON,
-                        centerX - CENTER_BOTTLE_SIZE / 2, centerY - CENTER_BOTTLE_SIZE / 2 - 10,
-                        0, 0, CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE,
-                        CENTER_BOTTLE_SIZE, CENTER_BOTTLE_SIZE);
+                        centerX - BOTTLE_ICON_SIZE / 2, centerY - BOTTLE_ICON_SIZE / 2 - 10,
+                        0, 0, BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE,
+                        BOTTLE_ICON_SIZE, BOTTLE_ICON_SIZE);
                 renderHalfSizeCentered(graphics,
                         Component.translatable(bottleHovered
                                 ? "trulybestfriends.wheel.summon_team"
@@ -468,9 +468,9 @@ public final class SummonWheelScreen extends Screen {
     private boolean isOverBottle(double mouseX, double mouseY) {
         int centerX = width / 2;
         int centerY = height / 2;
-        return mouseX >= centerX - CENTER_BOTTLE_SIZE / 2 && mouseX < centerX + CENTER_BOTTLE_SIZE / 2
-                && mouseY >= centerY - CENTER_BOTTLE_SIZE / 2 - 10
-                && mouseY < centerY + CENTER_BOTTLE_SIZE / 2 - 10;
+        return mouseX >= centerX - BOTTLE_ICON_SIZE / 2 && mouseX < centerX + BOTTLE_ICON_SIZE / 2
+                && mouseY >= centerY - BOTTLE_ICON_SIZE / 2 - 10
+                && mouseY < centerY + BOTTLE_ICON_SIZE / 2 - 10;
     }
 
     @Override

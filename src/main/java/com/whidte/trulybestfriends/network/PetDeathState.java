@@ -7,6 +7,7 @@ import net.minecraft.nbt.CompoundTag;
 public final class PetDeathState {
     public static final String STATE_TAG = "TBF_State";
     public static final String DEAD_STORED = "dead_stored";
+    public static final String REVIVE_LOCK_TAG = "TBF_ReviveLocked";
 
     private PetDeathState() {}
 
@@ -18,6 +19,18 @@ public final class PetDeathState {
 
     public static void clear(CompoundTag nbt) {
         nbt.remove(STATE_TAG);
+    }
+
+    public static void setReviveLocked(CompoundTag nbt, boolean locked) {
+        if (locked) {
+            nbt.putBoolean(REVIVE_LOCK_TAG, true);
+        } else {
+            nbt.remove(REVIVE_LOCK_TAG);
+        }
+    }
+
+    public static boolean isReviveLocked(CompoundTag nbt) {
+        return nbt.getBoolean(REVIVE_LOCK_TAG);
     }
 
     public static boolean isStoredDead(CompoundTag nbt) {
