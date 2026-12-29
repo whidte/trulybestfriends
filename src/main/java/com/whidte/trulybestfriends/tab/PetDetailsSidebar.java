@@ -1,6 +1,9 @@
 package com.whidte.trulybestfriends.tab;
 
 import com.whidte.trulybestfriends.Config;
+import com.whidte.trulybestfriends.api.client.PetAttributeRowContext;
+import com.whidte.trulybestfriends.api.client.PetAttributeRowOverlay;
+import com.whidte.trulybestfriends.api.client.TrulyBestFriendsClientApi;
 import com.whidte.trulybestfriends.compat.L2AttributeTooltipCompat;
 import com.whidte.trulybestfriends.compat.ModularGolemsCompat;
 import com.whidte.trulybestfriends.compat.SableCompat;
@@ -23,6 +26,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.PlayerRideableJumping;
 import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -46,7 +50,7 @@ import static com.whidte.trulybestfriends.tab.TrulyConstants.*;
 final class PetDetailsSidebar {
     private static final int ROW_HEIGHT = 14;
     private static final int TWO_LINE_ROW_HEIGHT = 24;
-    private static final int ITEM_ROW_HEIGHT = 18;
+    private static final int ITEM_ROW_HEIGHT = 20;
     private static final int SECOND_LINE_OFFSET_Y = 13;
     private static final String STATE_FILE_NAME = "trulybestfriends-client.properties";
     private static final String STATE_KEY = "detailsSidebarOpen";
@@ -391,17 +395,19 @@ final class PetDetailsSidebar {
                 if (row.reviveItem() != null) {
                     g.fill(clipLeft, rowY, clipRight, rowY + rowH - 1,
                             (i & 1) == 0 ? 0x30000000 : 0x18000000);
-                    Component label = row.label().copy().withStyle(ChatFormatting.GRAY);
+                    Component label = row.label().copy().append(": ").withStyle(ChatFormatting.GRAY);
                     int rx = textX;
-                    g.drawString(font, label, rx, rowY + 5, 0xFFFFFF, true);
-                    rx += font.width(label) + 2;
+                    g.drawString(font, label, rx, rowY + 6, 0xFFFFFF, true);
+                    rx += font.width(label) + 1;
                     ItemStack icon = new ItemStack(row.reviveItem(), 1);
-                    g.renderItem(icon, rx, rowY + 1);
-                    g.renderItemDecorations(font, icon, rx, rowY + 1,
-                            row.reviveCount() > 1 ? String.valueOf(row.reviveCount()) : null);
-                    rx += 18;
-                    if (row.value() != null && !row.value().getString().isEmpty()) {
-                        g.drawString(font, row.value(), rx, rowY + 5, 0xFFFFFF, true);
+                    RenderHelper.ReviveCostStatus status = RenderHelper.checkReviveCostStatus(
+                            mc.player, nbt, row.reviveItem(), row.reviveCount());
+                    int slotY = rowY + 1;
+                    RenderHelper.renderCostSlot(g, font, icon, row.reviveCount(), rx, slotY, status.enough());
+                    if (inContentArea && mouseX >= rx && mouseX < rx + RenderHelper.COST_SLOT_SIZE
+                            && mouseY >= slotY && mouseY < slotY + RenderHelper.COST_SLOT_SIZE) {
+                        dynamicTooltip = RenderHelper.buildCostSlotTooltip(
+                                icon, status.owned(), row.reviveCount(), status.enough());
                     }
                     continue;
                 }
@@ -433,6 +439,18 @@ final class PetDetailsSidebar {
                 boolean isBoundHover = row.boundTooltip() && rowBandHovered;
                 boolean hovered = isAttrHover || isActionHover || isBoundHover;
 
+                PetAttributeRowContext overlayCtx = null;
+                int reservedRight = 0;
+                List<PetAttributeRowOverlay> overlays = TrulyBestFriendsClientApi.getAttributeRowOverlays();
+                if (!overlays.isEmpty() && row.attributeId() != null && petUuid != null && nbt != null) {
+                    overlayCtx = new PetAttributeRowContext(
+                            row.attributeId(), petUuid, nbt, previewEntity, font,
+                            clipLeft, rowY, clipW, rowH - 1, rowBandHovered, embedded);
+                    for (PetAttributeRowOverlay overlay : overlays) {
+                        reservedRight = Math.max(reservedRight, overlay.reservedRightWidth(overlayCtx));
+                    }
+                }
+
                 g.fill(clipLeft, rowY, clipRight, rowY + rowH - 1,
                         hovered ? 0x50000000 : ((i & 1) == 0 ? 0x30000000 : 0x18000000));
 
@@ -446,11 +464,27 @@ final class PetDetailsSidebar {
                 }
 
                 int textColor = isActionHover ? 0xFFAA00 : row.color();
+                if (reservedRight > 0) {
+                    g.enableScissor(clipLeft, rowY, Math.max(clipLeft, clipRight - reservedRight), rowY + rowH);
+                }
                 if (!item.twoLine()) {
                     g.drawString(font, item.singleLine(), textX - scroll1, rowY + 3, textColor, true);
                 } else {
                     g.drawString(font, item.labelLine(), textX - scroll1, rowY + 3, 0xFFFFFF, true);
                     g.drawString(font, item.valueLine(), textX - scroll2, rowY + SECOND_LINE_OFFSET_Y, textColor, true);
+                }
+                if (reservedRight > 0) {
+                    g.disableScissor();
+                }
+
+                if (overlayCtx != null) {
+                    for (PetAttributeRowOverlay overlay : overlays) {
+                        overlay.renderOverlay(overlayCtx, g, mouseX, mouseY);
+                        List<Component> overlayTip = overlay.getTooltip(overlayCtx, mouseX, mouseY);
+                        if (overlayTip != null && !overlayTip.isEmpty()) {
+                            dynamicTooltip = overlayTip;
+                        }
+                    }
                 }
             }
         } finally {
@@ -521,20 +555,34 @@ final class PetDetailsSidebar {
                     0, lastMaxScroll);
             return true;
         }
-        // 内嵌模式下支持点击交互行（传送 / 路径点 / 解绑 / 傀儡变回物品）
-        if (cachedLayoutEmbedded
-                && mx >= lastContentX && mx < lastContentX + lastContentW
+        // 属性行覆盖层点击（紧凑与全屏模式通用）与内嵌交互行点击
+        if (mx >= lastContentX && mx < lastContentX + lastContentW
                 && my >= lastContentY && my < lastContentY + lastContentH) {
+            List<PetAttributeRowOverlay> overlays = TrulyBestFriendsClientApi.getAttributeRowOverlays();
+            Font font = Minecraft.getInstance().font;
             int curY = lastContentY - scrollPixels;
             for (LaidOutRow item : cachedLaidOut) {
                 int rowY = curY;
                 int rowH = item.height();
                 curY += rowH;
                 if (my >= rowY && my < rowY + rowH - 1) {
-                    Runnable action = item.row().action();
-                    if (action != null) {
-                        action.run();
-                        return true;
+                    StatRow row = item.row();
+                    if (!overlays.isEmpty() && row.attributeId() != null && cachedLayoutUuid != null && cachedLayoutNbt != null) {
+                        PetAttributeRowContext overlayCtx = new PetAttributeRowContext(
+                                row.attributeId(), cachedLayoutUuid, cachedLayoutNbt, cachedLayoutPreview,
+                                font, lastContentX, rowY, lastContentW, rowH - 1, true, cachedLayoutEmbedded);
+                        for (PetAttributeRowOverlay overlay : overlays) {
+                            if (overlay.mouseClicked(overlayCtx, mx, my, button)) {
+                                return true;
+                            }
+                        }
+                    }
+                    if (cachedLayoutEmbedded) {
+                        Runnable action = row.action();
+                        if (action != null) {
+                            action.run();
+                            return true;
+                        }
                     }
                     break;
                 }
@@ -615,8 +663,8 @@ final class PetDetailsSidebar {
                     if (item != null) {
                         rows.add(new StatRow(
                                 Component.translatable("trulybestfriends.sidebar.revive_cost"),
-                                Component.translatable("trulybestfriends.revive.suffix").withStyle(ChatFormatting.WHITE),
-                                null, null, 0xFFFFFF, false, item, cost.count(), false, null, null));
+                                Component.empty(),
+                                null, null, null, 0xFFFFFF, false, item, cost.count(), false, null, null));
                     }
                 }
             }
@@ -630,7 +678,7 @@ final class PetDetailsSidebar {
             rows.add(new StatRow(
                     Component.translatable("trulybestfriends.sidebar.status"),
                     Component.translatable(statusKey).withStyle(ChatFormatting.LIGHT_PURPLE),
-                    null, null, 0xFFFFFF, false, null, 0, isBoundRecalled, null, null));
+                    null, null, null, 0xFFFFFF, false, null, 0, isBoundRecalled, null, null));
             if (screen != null && screen.warningText != null
                     && System.currentTimeMillis() < screen.warningUntil
                     && screen.getSelectedUuid() != null
@@ -682,7 +730,7 @@ final class PetDetailsSidebar {
                             Component.translatable("trulybestfriends.sidebar.coords"),
                             Component.literal(px + " " + py + " " + pz)
                                     .withStyle(coordAction != null ? ChatFormatting.YELLOW : ChatFormatting.WHITE),
-                            null, null, 0xFFFFFF, false, null, 0, false, coordAction, coordTooltip));
+                            null, null, null, 0xFFFFFF, false, null, 0, false, coordAction, coordTooltip));
                 }
             }
         }
@@ -703,8 +751,22 @@ final class PetDetailsSidebar {
                         "generic.max_health")
                 : null;
         rows.add(attrRow(Attributes.MAX_HEALTH.value().getDescriptionId(),
+                net.minecraft.resources.ResourceLocation.withDefaultNamespace("generic.max_health"),
                 Component.literal(formatStat(currentHp) + " / " + formatStat(maxHp)),
                 healthBreakdown));
+
+        if (currentHp > 0.0) {
+            double absorption = nbt.contains("AbsorptionAmount", Tag.TAG_ANY_NUMERIC)
+                    ? PetIOUtil.absorptionFrom(nbt)
+                    : (preview != null ? Math.max(0.0, preview.getAbsorptionAmount()) : 0.0);
+            String formattedAbsorption = formatStat(absorption);
+            if (!"0".equals(formattedAbsorption)) {
+                rows.add(new StatRow(
+                        Component.translatable(MobEffects.ABSORPTION.value().getDescriptionId()),
+                        Component.literal(formattedAbsorption).withStyle(ChatFormatting.YELLOW),
+                        null, null, null, 0xFFFFFF, false, null, 0, false, null, null));
+            }
+        }
 
         addNonZeroStat(rows, includeBreakdowns, nbt, preview, "armor", Attributes.ARMOR, "generic.armor");
         addNonZeroStat(rows, includeBreakdowns, nbt, preview, "armor_toughness", Attributes.ARMOR_TOUGHNESS,
@@ -730,19 +792,25 @@ final class PetDetailsSidebar {
             CompoundTag nbt, @Nullable LivingEntity preview,
             String key, Holder<Attribute> attr, @Nullable Double value,
             String... nbtNames) {
-        if (value == null) return;
+        net.minecraft.resources.ResourceLocation attrId =
+                net.minecraft.resources.ResourceLocation.withDefaultNamespace("generic." + key);
+        boolean forceZero = TrulyBestFriendsClientApi.shouldForceShowZeroAttribute(attrId);
+        if (value == null) {
+            if (!forceZero) return;
+            value = 0.0;
+        }
         String formatted = formatStat(value);
-        if (!"0".equals(formatted)) {
+        if (forceZero || !"0".equals(formatted)) {
             L2AttributeTooltipCompat.AttributeBreakdown breakdown = includeBreakdowns
                     ? L2AttributeTooltipCompat.resolve(nbt, preview, key, attr, value, nbtNames)
                     : null;
-            rows.add(attrRow(attr.value().getDescriptionId(), Component.literal(formatted), breakdown));
+            rows.add(attrRow(attr.value().getDescriptionId(), attrId, Component.literal(formatted), breakdown));
         }
     }
 
     private static StatRow row(String key, Component value) {
         return new StatRow(Component.translatable("trulybestfriends.sidebar." + key), value,
-                null, null, 0xFFFFFF, false, null, 0, false, null, null);
+                null, null, null, 0xFFFFFF, false, null, 0, false, null, null);
     }
 
     private static StatRow literalRow(String key, String value) {
@@ -750,13 +818,15 @@ final class PetDetailsSidebar {
     }
 
     private static StatRow standaloneRow(Component text, @Nullable Runnable action, @Nullable Component hoverTooltip) {
-        return new StatRow(Component.empty(), text, null, null, 0xFFFFFF, true, null, 0, false, action, hoverTooltip);
+        return new StatRow(Component.empty(), text, null, null, null, 0xFFFFFF, true, null, 0, false, action, hoverTooltip);
     }
 
-    private static StatRow attrRow(String attrDescriptionId, Component value,
+    private static StatRow attrRow(String attrDescriptionId,
+            @Nullable net.minecraft.resources.ResourceLocation attributeId,
+            Component value,
             @Nullable L2AttributeTooltipCompat.AttributeBreakdown breakdown) {
         return new StatRow(Component.translatable(attrDescriptionId), value,
-                attrDescriptionId, breakdown, 0xFFFFFF, false, null, 0, false, null, null);
+                attrDescriptionId, attributeId, breakdown, 0xFFFFFF, false, null, 0, false, null, null);
     }
 
     @Nullable
@@ -813,6 +883,7 @@ final class PetDetailsSidebar {
 
     private record StatRow(Component label, Component value,
             @Nullable String attrDescriptionId,
+            @Nullable net.minecraft.resources.ResourceLocation attributeId,
             @Nullable L2AttributeTooltipCompat.AttributeBreakdown breakdown,
             int color, boolean standalone,
             @Nullable Item reviveItem, int reviveCount,

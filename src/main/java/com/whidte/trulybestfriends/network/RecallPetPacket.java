@@ -257,6 +257,13 @@ public record RecallPetPacket(UUID petUuid) implements CustomPacketPayload {
 
         if (TeleportPetToPlayerPacket.summonFromDisk(nbt, petUuid, player, level,
                 PetIOUtil.ownerHintFor(nbtFile, player))) {
+            Entity restored = level.getEntity(petUuid);
+            if (restored instanceof LivingEntity living) {
+                net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(
+                        new com.whidte.trulybestfriends.api.PetRestoredEvent(
+                                level, player.getUUID(), petUuid, living,
+                                com.whidte.trulybestfriends.api.PetRestoredEvent.RestoreReason.SUMMON_RECALL));
+            }
             player.playNotifySound(SoundEvents.ENDERMAN_TELEPORT, SoundSource.PLAYERS, 0.5f, 1.0f);
             return true;
         }

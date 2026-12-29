@@ -19,6 +19,7 @@ public final class PetGuiNbtSmokeTest {
         testDirectSummonPacketCodecs();
         testUnchangedUpdateDeduplication();
         testShoulderEntityLookup();
+        testAbsorptionHelper();
         System.out.println("PetGuiNbtSmokeTest: passed");
     }
 
@@ -37,6 +38,24 @@ public final class PetGuiNbtSmokeTest {
         } finally {
             buffer.release();
         }
+    }
+
+    private static void testAbsorptionHelper() {
+        require(PetIOUtil.absorptionFrom(null) == 0.0f, "null NBT absorption should be 0");
+        require(PetIOUtil.absorptionFrom(new CompoundTag()) == 0.0f, "missing absorption should be 0");
+
+        CompoundTag tag = new CompoundTag();
+        tag.putFloat("AbsorptionAmount", 6.5f);
+        require(PetIOUtil.absorptionFrom(tag) == 6.5f, "positive absorption was not read");
+
+        tag.putFloat("AbsorptionAmount", -2.0f);
+        require(PetIOUtil.absorptionFrom(tag) == 0.0f, "negative absorption should be clamped to 0");
+
+        tag.putFloat("AbsorptionAmount", Float.NaN);
+        require(PetIOUtil.absorptionFrom(tag) == 0.0f, "NaN absorption should be 0");
+
+        tag.putFloat("AbsorptionAmount", Float.POSITIVE_INFINITY);
+        require(PetIOUtil.absorptionFrom(tag) == 0.0f, "infinite absorption should be 0");
     }
 
     private static void testShoulderEntityLookup() {
@@ -61,6 +80,7 @@ public final class PetGuiNbtSmokeTest {
         CompoundTag storedNbt = new CompoundTag();
         storedNbt.putString("EntityType", "minecraft:donkey");
         storedNbt.putFloat("Health", 20.0f);
+        storedNbt.putFloat("AbsorptionAmount", 6.5f);
         storedNbt.putFloat("MaxHealth", 30.0f);
         storedNbt.putInt("Priority", 3);
         storedNbt.putBoolean("Rideable", true);
@@ -86,6 +106,7 @@ public final class PetGuiNbtSmokeTest {
         require("minecraft:donkey".equals(clientNbt.getString("EntityType")),
                 "entity type was not copied");
         require(clientNbt.getFloat("Health") == 20.0f, "health was not copied");
+        require(clientNbt.getFloat("AbsorptionAmount") == 6.5f, "absorption amount was not copied");
         require(clientNbt.getFloat("MaxHealth") == 30.0f, "max health was not copied");
         require(clientNbt.getInt("Priority") == 3, "priority was not copied");
         require(clientNbt.getBoolean("Rideable"), "rideable UI state was not copied");

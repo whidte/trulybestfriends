@@ -310,3 +310,11 @@ tasks.register('l2AttributeTooltipSmokeTest', JavaExec) {
 tasks.named('test', Test) {
     failOnNoDiscoveredTests = false
 }
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+}

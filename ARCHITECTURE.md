@@ -13,7 +13,7 @@
 | Java 工具链 | Java 21 | Java 17 |
 | 模组清单 | `src/main/resources/META-INF/neoforge.mods.toml` | `src/main/resources/META-INF/mods.toml` |
 | Mixin 配置 | `trulybestfriends.mixins.json`（`JAVA_21`） | `trulybestfriends.mixins.json`（`JAVA_17`，含 refmap） |
-| 主源码数量 | 102 | 99 |
+| 主源码数量 | 111 | 110 |
 
 ## 2. 依赖与软兼容项目
 
@@ -55,8 +55,9 @@
 - `PetClearOnDeath`、`PetIndexBlacklist`、`PetIndexState`、`PetSnapshotOwners`
 - `ReviveCostResolver`、`ReviveProtection`、`TbfOwnerTag`
 
-### `api`（仅 `1.21.1`）
-- `PetStoredDeathEvent`、`TrulyBestFriendsApi`
+### `api`（双分支公开扩展 API）
+- 服务端：`PetRecord`、`PetRegisteredEvent`、`PetRestoredEvent`、`PetClientNbtBuildEvent`、`PetStoredDeathEvent`、`TrulyBestFriendsApi`（含 `listOwnerPets` / `readPetSnapshot` / `mutatePetPersistentData` / `findLoadedPet` / `isTrackedOwnedPet` / `getPetOwnerUuid` / `getPetPriority` 及 `PlayerInventoryScanner` 代理）
+- 客户端（`api.client`）：`TrulyBestFriendsClientApi`、`TrulySideTabExtension`、`TrulySideTabContext`、`PetAttributeRowOverlay`、`PetAttributeRowContext`
 
 ### `command`
 - `ModCommands`
@@ -82,9 +83,9 @@
 - 仅 `master`：`ClientEvents`（监听 `InputEvent.Key` 与 `InputEvent.MouseButton.Post`）
 
 ### `tab`（UI / 轮盘 / L2Tabs 入口）
-- 主界面与常量：`TrulyScreen`（含紧凑/全屏自适应双栏视图、动态网格列数与 `enableScissor` 裁剪）、`TrulyConstants`、`L2TabsIntegration`、`PetDataLoader`、`PetEntry`、`PetDetailsSidebar`（紧凑滑出侧边栏与全屏左栏内嵌合并详情列表，持久化 `detailsSidebarOpen` 与 `fullscreenMode`）、`PetHealthTooltip`、`PreviewEntityCache`、`RenderHelper`、`HoverDelay`、`ListSortMode`、`TabWidget`、`TeamBanners`
+- 主界面与常量：`TrulyScreen`（含紧凑/全屏自适应双栏视图、动态网格列数与 `enableScissor` 裁剪，紧凑模式死亡宠物复活消耗使用统一 `18×18` 原比例消耗槽位并带持有/需求悬浮提示）、`TrulyConstants`、`L2TabsIntegration`、`PetDataLoader`、`PetEntry`、`PetDetailsSidebar`（紧凑滑出侧边栏与全屏左栏内嵌合并详情列表，支持存活宠物非零伤害吸收值显示、死亡宠物统一 `18×18` 复活消耗槽位与悬浮提示，持久化 `detailsSidebarOpen` 与 `fullscreenMode`）、`PetHealthTooltip`、`PreviewEntityCache`、`RenderHelper`（含统一 `18×18` 消耗槽位渲染、带缓存库存检查与 Tooltip 构建工具）、`HoverDelay`、`ListSortMode`、`TabWidget`、`TeamBanners`
 - 按钮与下拉：`ActionButton`、`CompactDropdown`、`DeleteButton`、`GridColumnsButton`、`HealButton`、`IconNavigationButton`、`SearchModeButton`、`SideTabButton`、`SpeciesDropdown`、`SquadSummonButton`、`SummonToPlayerButton`、`TeamSelectorButton`
-- 召唤轮盘：`SummonWheelData`、`SummonWheelScreen`（支持每队独立的 `AreaRecallSlot` 群体收回槽位、滚轮调距与粒子范围预览）
+- 召唤轮盘：`SummonWheelData`、`SummonWheelScreen`（支持每队独立的 `AreaRecallSlot` 群体收回槽位，图标按 16×16 原生像素比例绘制，并支持滚轮调距与粒子范围预览）
 - 贴图精灵（`assets/truly_best_friends/textures/gui/`）：`1.21.1` 在 `sprites/` 下提供 `panel_bg` / `inset_bg` / `preview_bg`（含 `.png.mcmeta` `nine_slice` 配置），`master` 在 `gui/` 下由 `RenderHelper.blitNineSlice` 绘制；双分支新增 `fullscreen_enter.png` / `fullscreen_exit.png`
 
 ## 4. 验证与冒烟测试（`src/test/java`）

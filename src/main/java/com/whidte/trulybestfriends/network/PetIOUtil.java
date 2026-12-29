@@ -93,6 +93,13 @@ public final class PetIOUtil {
 		return nbt != null && nbt.contains("Health") ? Math.max(0.0F, nbt.getFloat("Health")) : 0.0F;
 	}
 
+	/** 读取宠物快照的当前伤害吸收量；键缺失或非正数视为 0。 */
+	public static float absorptionFrom(CompoundTag nbt) {
+		if (nbt == null || !nbt.contains("AbsorptionAmount", Tag.TAG_ANY_NUMERIC)) return 0.0F;
+		float value = nbt.getFloat("AbsorptionAmount");
+		return Float.isFinite(value) ? Math.max(0.0F, value) : 0.0F;
+	}
+
 	public static float rawMaxHealthFrom(CompoundTag nbt) {
 		if (nbt == null) return 0.0F;
 		float maxHealth = nbt.contains("MaxHealth") ? nbt.getFloat("MaxHealth") : 0.0F;

@@ -188,6 +188,13 @@ public record RevivePetPacket(UUID petUuid) implements CustomPacketPayload {
             }
             ReviveProtection.grant(living, REVIVE_INVULNERABILITY_TICKS);
             level.broadcastEntityEvent(living, TOTEM_ACTIVATION_EVENT);
+            UUID ownerUuid = trulybestfriends.getCompatOwnerUUID(living);
+            if (ownerUuid != null) {
+                net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(
+                        new com.whidte.trulybestfriends.api.PetRestoredEvent(
+                                level, ownerUuid, petUuid, living,
+                                com.whidte.trulybestfriends.api.PetRestoredEvent.RestoreReason.REVIVE));
+            }
         } else {
             trulybestfriends.LOGGER.warn("Revived pet {} was not available for post-revive protection", petUuid);
         }
