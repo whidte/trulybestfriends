@@ -14,7 +14,7 @@
 | 模组清单 | `src/main/resources/META-INF/neoforge.mods.toml` | `src/main/resources/META-INF/mods.toml` |
 | Mixin 配置 | `trulybestfriends.mixins.json`（`JAVA_21`） | `trulybestfriends.mixins.json`（`JAVA_17`，含 refmap） |
 | 主源码数量 | 111 | 110 |
-| 发布工作流 | `.github/workflows/release.yml`（手动触发，双端构建并发布 CurseForge #1587653 与 GitHub Release） | 同左 |
+| 发布工作流 | `.github/workflows/release.yml`（手动触发，双端构建并发布 CurseForge #1587653 与 GitHub Release；强制从 `CHANGELOG.md` 读取对应版本英文更新日志并拦截中文字符） | 同左 |
 
 ## 2. 依赖与软兼容项目
 
