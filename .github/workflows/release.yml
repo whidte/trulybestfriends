@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: "发布类型 (CurseForge / GitHub Pre-release)"
+        description: "Release type (CurseForge / GitHub Pre-release)"
         type: choice
         required: true
         default: release
@@ -13,7 +13,7 @@ on:
           - beta
           - alpha
       targets:
-        description: "构建与发布目标分支"
+        description: "Target branches to build and publish"
         type: choice
         required: true
         default: both
@@ -22,12 +22,12 @@ on:
           - 1.21.1
           - master
       changelog:
-        description: "自定义更新日志（留空则自动使用最新 commit 说明）"
+        description: "Optional English changelog override (leave empty to read ## [<mod_version>] from CHANGELOG.md)"
         type: string
         required: false
         default: ""
       dry_run:
-        description: "仅构建与测试，不上传 CurseForge 或 GitHub Release"
+        description: "Build and test only, without uploading to CurseForge or GitHub Release"
         type: boolean
         required: false
         default: false
@@ -39,7 +39,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mod_version: ${{ steps.meta.outputs.mod_version }}
-      commit_message: ${{ steps.meta.outputs.commit_message }}
     steps:
       - name: Checkout 1.21.1
         uses: actions/checkout@v4
@@ -73,11 +72,6 @@ jobs:
           mkdir -p dist-neoforge
           cp "$JAR_PATH" dist-neoforge/
           echo "mod_version=${MOD_VERSION}" >> "$GITHUB_OUTPUT"
-          {
-            echo "commit_message<<EOF_COMMIT_MSG_1211"
-            git log -1 --pretty=%B
-            echo "EOF_COMMIT_MSG_1211"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Upload NeoForge artifact
         uses: actions/upload-artifact@v4
@@ -92,7 +86,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mod_version: ${{ steps.meta.outputs.mod_version }}
-      commit_message: ${{ steps.meta.outputs.commit_message }}
     steps:
       - name: Checkout master
         uses: actions/checkout@v4
@@ -127,11 +120,6 @@ jobs:
           mkdir -p dist-forge
           cp "$JAR_PATH" dist-forge/
           echo "mod_version=${MOD_VERSION}" >> "$GITHUB_OUTPUT"
-          {
-            echo "commit_message<<EOF_COMMIT_MSG_1201"
-            git log -1 --pretty=%B
-            echo "EOF_COMMIT_MSG_1201"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Forge artifact
         uses: actions/upload-artifact@v4
@@ -162,6 +150,13 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout CHANGELOG.md
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-neoforge-1-21-1.result == 'success' && '1.21.1' || 'master' }}
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
       - name: Download NeoForge artifact
         if: needs.build-neoforge-1-21-1.result == 'success'
         uses: actions/download-artifact@v4
@@ -176,13 +171,11 @@ jobs:
           name: forge-1.20.1
           path: dist/forge
 
-      - name: Prepare version, changelog & release assets
+      - name: Prepare version, English changelog & release assets
         id: meta
         env:
           VER_1211: ${{ needs.build-neoforge-1-21-1.outputs.mod_version }}
           VER_1201: ${{ needs.build-forge-1-20-1.outputs.mod_version }}
-          MSG_1211: ${{ needs.build-neoforge-1-21-1.outputs.commit_message }}
-          MSG_1201: ${{ needs.build-forge-1-20-1.outputs.commit_message }}
           CUSTOM_CHANGELOG: ${{ inputs.changelog }}
         run: |
           if [ -n "$VER_1211" ] && [ -n "$VER_1201" ] && [ "$VER_1211" != "$VER_1201" ]; then
@@ -192,13 +185,44 @@ jobs:
           VERSION="${VER_1211:-$VER_1201}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-          if [ -n "$CUSTOM_CHANGELOG" ]; then
-            printf '%s\n' "$CUSTOM_CHANGELOG" > changelog.txt
-          elif [ -n "$MSG_1211" ]; then
-            printf '%s\n' "$MSG_1211" > changelog.txt
-          else
-            printf '%s\n' "$MSG_1201" > changelog.txt
-          fi
+          VERSION="$VERSION" python3 - <<'PY'
+          import os, re, sys
+          from pathlib import Path
+
+          version = os.environ["VERSION"].strip()
+          custom = os.environ.get("CUSTOM_CHANGELOG", "").strip()
+
+          if custom:
+              notes = custom
+          else:
+              path = Path("CHANGELOG.md")
+              if not path.is_file():
+                  print(f"::error::CHANGELOG.md not found and no English changelog input provided for v{version}.", file=sys.stderr)
+                  sys.exit(1)
+              lines = path.read_text(encoding="utf-8").splitlines()
+              heading = re.compile(rf"^##\s+\[?{re.escape(version)}\]?(?:\s|$)")
+              collected = []
+              in_section = False
+              for line in lines:
+                  if not in_section:
+                      if heading.match(line):
+                          in_section = True
+                  else:
+                      if line.startswith("## "):
+                          break
+                      collected.append(line)
+              notes = "\n".join(collected).strip()
+              if not notes:
+                  print(f"::error::No English changelog section '## [{version}]' found in CHANGELOG.md.", file=sys.stderr)
+                  sys.exit(1)
+
+          if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", notes):
+              print("::error::Release changelog must be in English (CJK characters detected).", file=sys.stderr)
+              sys.exit(1)
+
+          Path("changelog.txt").write_text(notes + "\n", encoding="utf-8")
+          print("Resolved English changelog:\n" + notes)
+          PY
 
           mkdir -p dist/release
           if [ -d dist/neoforge ]; then cp dist/neoforge/*.jar dist/release/; fi
